@@ -119,9 +119,9 @@ All motion is subtle, under 250 ms and interruptible:
   - **Ink (dark):** high-contrast true black.
 - **Up/down colours.** They follow the UI language: green for up in English, red for up in
   Chinese. Settings can override this.
-- **Identity.** The icon is a graphite tile with an off-white "K" whose arms are opposing
-  arrows. The source is `assets/icon.svg`, and `scripts/gen-icons.sh` generates the
-  platform icons from it.
+- **Identity.** The icon is a warm Paper tile with a graphite "K" and a Kurrency Slate dot
+  tucked into its right counter. The source is `assets/icon.svg`, and `scripts/gen-icons.sh`
+  generates the platform icons from it.
 
 ## 6. History page
 
