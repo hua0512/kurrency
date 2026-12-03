@@ -2,6 +2,6 @@
 # first use. Bump it by hand with each six-weekly Rust release, together with
 # `rust-version` in Cargo.toml (see docs/RELEASING.md).
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
