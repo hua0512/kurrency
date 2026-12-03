@@ -6,7 +6,7 @@ resolver = "3"
 version = "0.3.0"
 edition = "2024"
 # The pinned toolchain in rust-toolchain.toml; bump both together.
-rust-version = "1.99"
+rust-version = "1.100"
 authors = ["Kurrency contributors"]
 license = "MIT"
 repository = "https://github.com/hua0512/kurrency"
