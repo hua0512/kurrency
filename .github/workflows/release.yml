@@ -1,0 +1,320 @@
+name: Release
+
+# A `v*` tag builds every package and attaches them, with SHA256SUMS, to a
+# draft GitHub Release; publishing the draft is a manual step (docs/RELEASING.md).
+# Running the workflow by hand builds the same packages as workflow artifacts
+# only, to try the packaging without a tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  CARGO_PACKAGER_VERSION: 0.11.8
+
+# Release builds start clean, with no rust-cache: tags are rare, a cache saved
+# from a tag ref is only visible to that tag, and a package then never contains
+# anything left over from an earlier build.
+#
+# Every package is built with `--profile dist` (the root Cargo.toml: the
+# release profile with fat LTO), so the binaries are in target/<triple>/dist,
+# and `cargo packager --profile dist` reads them from there.
+
+jobs:
+  # Fast pre-flight gate before spinning up 5 clean fat-LTO release builds:
+  # catches mismatched tag / Cargo.toml / AppStream metainfo versions in seconds.
+  verify:
+    name: Verify release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check Cargo.toml, tag, and metainfo versions
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error file=Cargo.toml::Could not read workspace version"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [ "$tag_version" != "$version" ]; then
+              echo "::error file=Cargo.toml::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version."
+              exit 1
+            fi
+          fi
+          python3 - "$version" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          expected = sys.argv[1]
+          path = "packaging/linux/dev.kurrency.Kurrency.metainfo.xml"
+          tree = ET.parse(path)
+          release = tree.find("./releases/release")
+          if release is None or release.get("version") != expected:
+              got = release.get("version") if release is not None else "<missing>"
+              print(f"::error file={path}::Latest <release> version is {got}, expected {expected}.")
+              sys.exit(1)
+          PY
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 keeps the glibc requirement at 2.35, so the tarball and
+          # AppImage run on older distributions too.
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: aarch64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ env.TARGET }}
+      - name: Install system libraries
+        run: .github/scripts/install-linux-deps.sh
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
+      - name: Build
+        run: cargo build --profile dist --locked --target "$TARGET"
+      # cargo-packager 0.11.8 saves its downloaded AppRun with mode 0764, which
+      # becomes 0744 when copied into the AppDir under umask 0022. Newer
+      # appimagetool builds reject a non-0755 AppRun (cargo-packager#492/#533).
+      # Pre-populating the cache entry with 0755 makes cargo-packager reuse it
+      # as-is and keeps AppRun executable for non-owners (e.g. Firejail).
+      - name: Pre-fetch AppRun with 0755 permissions
+        run: |
+          cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$cache_dir"
+          curl -fsSL --retry 5 --retry-delay 2 \
+            -o "$cache_dir/AppRun-${{ matrix.arch }}" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${{ matrix.arch }}"
+          chmod 0755 "$cache_dir/AppRun-${{ matrix.arch }}"
+          ls -la "$cache_dir/AppRun-${{ matrix.arch }}"
+      # cargo-packager works from the directory of its configuration
+      # (crates/kurrency/Cargo.toml). It makes an existing --out-dir absolute
+      # first, so `dist` is created here, at the root, beforehand.
+      - name: Package (.deb, AppImage)
+        run: |
+          mkdir -p dist
+          cargo packager --profile dist --target "$TARGET" --formats deb,appimage --out-dir dist
+      - name: Package (tar.gz)
+        run: scripts/package-linux-tarball.sh "target/$TARGET/dist/kurrency" "${{ matrix.arch }}" dist
+      # linuxdeploy bundles the libraries the binary links, minus the host
+      # libraries on the AppImage exclude list; show what it shipped and verify
+      # AppRun stays executable for non-owners.
+      - name: Inspect the AppImage
+        run: |
+          appimage=$(ls dist/*.AppImage)
+          "$appimage" --appimage-extract > /dev/null
+          mode=$(stat -c '%a' squashfs-root/AppRun)
+          echo "AppRun mode: $mode"
+          test "$mode" = "755"
+          find squashfs-root -type f -name '*.so*' | sort
+          rm -rf squashfs-root
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  # Build both macOS architectures in parallel (~6-7 min instead of ~12 min
+  # serially on one runner), then join, sign and package in `macos-package`.
+  macos-build:
+    name: macOS build (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      # The x86_64 slice's minimum; keep it equal to `minimum-system-version`
+      # in crates/kurrency/Cargo.toml (rustc's aarch64 default is already 11.0).
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build (${{ matrix.arch }})
+        run: cargo build --profile dist --locked --target "${{ matrix.target }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-bin-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/dist/kurrency
+          retention-days: 1
+          if-no-files-found: error
+
+  macos-package:
+    name: macOS (universal)
+    needs: macos-build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      # Packaging does not compile Rust; use the runner's pre-installed stable
+      # cargo proxy so rustup does not download the pinned toolchain here.
+      RUSTUP_TOOLCHAIN: stable
+      # Signing and notarisation run only when these secrets exist; otherwise
+      # the .app and .dmg are unsigned. GitHub cannot test secrets in `if:`,
+      # so they are read through the environment.
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-bin-aarch64
+          path: target/aarch64-apple-darwin/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-bin-x86_64
+          path: target/x86_64-apple-darwin/dist
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
+      # cargo-packager reads `--target universal-apple-darwin --profile dist`
+      # binaries from target/universal-apple-darwin/dist.
+      - name: Make the universal binary
+        run: |
+          chmod +x target/aarch64-apple-darwin/dist/kurrency target/x86_64-apple-darwin/dist/kurrency
+          mkdir -p target/universal-apple-darwin/dist
+          lipo -create -output target/universal-apple-darwin/dist/kurrency \
+            target/aarch64-apple-darwin/dist/kurrency \
+            target/x86_64-apple-darwin/dist/kurrency
+          chmod +x target/universal-apple-darwin/dist/kurrency
+          lipo -info target/universal-apple-darwin/dist/kurrency
+      - name: Configure signing
+        if: env.APPLE_SIGNING_IDENTITY != ''
+        run: |
+          perl -0pi -e 's/(\[package\.metadata\.packager\.macos\]\n)/$1signing-identity = "$ENV{APPLE_SIGNING_IDENTITY}"\n/' crates/kurrency/Cargo.toml
+          grep -A3 '^\[package.metadata.packager.macos\]' crates/kurrency/Cargo.toml
+      - name: Package (.app, .dmg)
+        run: |
+          # cargo-packager treats a set-but-empty variable as a credential.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!name}" ] || unset "$name"
+          done
+          # An existing --out-dir is made absolute (see the Linux job).
+          mkdir -p dist
+          cargo packager --profile dist --target universal-apple-darwin --formats app,dmg --out-dir dist
+      - name: Verify the bundle
+        run: |
+          ls -la dist
+          lipo -info dist/Kurrency.app/Contents/MacOS/kurrency
+          plutil -p dist/Kurrency.app/Contents/Info.plist
+          codesign --verify --deep --strict --verbose=2 dist/Kurrency.app || echo "::notice::Kurrency.app is unsigned"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-universal
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x86_64)
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      # Authenticode signing runs only when the certificate secret exists.
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
+      - name: Build
+        run: cargo build --profile dist --locked --target "$TARGET"
+      - name: Sign the executable
+        if: env.WINDOWS_CERTIFICATE != ''
+        run: .github/scripts/sign-windows.sh "target/$TARGET/dist/kurrency.exe"
+      - name: Package (NSIS installer)
+        # An existing --out-dir is made absolute (see the Linux job).
+        run: |
+          mkdir -p dist
+          cargo packager --profile dist --target "$TARGET" --formats nsis --out-dir dist
+      - name: Sign the installer
+        if: env.WINDOWS_CERTIFICATE != ''
+        run: .github/scripts/sign-windows.sh dist/*-setup.exe
+      - name: Package (portable zip)
+        run: |
+          # [workspace.package] in the root Cargo.toml.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          name="kurrency-$version-x86_64-windows"
+          mkdir -p "stage/$name/licenses"
+          cp "target/$TARGET/dist/kurrency.exe" LICENSE NOTICE README.md "stage/$name/"
+          cp assets/fonts/OFL.txt "stage/$name/licenses/Inter-OFL.txt"
+          cp assets/fonts/NotoSansSC-OFL.txt "stage/$name/licenses/NotoSansSC-OFL.txt"
+          cp assets/flags/LICENSE "stage/$name/licenses/flag-icons-MIT.txt"
+          (cd stage && 7z a -tzip "../dist/$name.zip" "$name" > /dev/null)
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x86_64
+          path: |
+            dist/*-setup.exe
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Draft the GitHub Release
+    needs: [linux, macos-package, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          draft: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*
