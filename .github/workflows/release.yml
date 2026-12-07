@@ -89,7 +89,7 @@ jobs:
           targets: ${{ env.TARGET }}
       - name: Install system libraries
         run: .github/scripts/install-linux-deps.sh
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
       - name: Build
@@ -199,7 +199,7 @@ jobs:
         with:
           name: macos-bin-x86_64
           path: target/x86_64-apple-darwin/dist
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
       # cargo-packager reads `--target universal-apple-darwin --profile dist`
@@ -257,7 +257,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ env.TARGET }}
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
       - name: Build
@@ -312,7 +312,7 @@ jobs:
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           draft: true
           generate_release_notes: true
