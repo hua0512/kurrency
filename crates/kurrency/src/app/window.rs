@@ -82,14 +82,22 @@ pub(crate) fn content_size(window: &Window) -> Size<Pixels> {
 ///
 /// `TitlebarOptions::appears_transparent` hides the system title bar on macOS
 /// and Windows only. On Wayland, request client-side decorations so KDE/KWin
-/// does not stack a native title bar above Kurrency's unified header while
-/// SSD-enforcing compositors (niri with `prefer-no-csd`, Hyprland, Sway) still
-/// negotiate `Decorations::Server`. On X11, `gpui_platform_linux` does not clip
+/// does not stack a native title bar above Kurrency's unified header, while
+/// compositors that decide themselves (Hyprland, tiled windows in Sway) still
+/// negotiate `Decorations::Server`. niri draws no title bar but grants any
+/// request, so it gets none and its `prefer-no-csd` setting decides (without
+/// it, niri offers client-side decorations only). On X11, `gpui_platform_linux` does not clip
 /// pointer input to the visible frame (`set_input_region` is a no-op there),
 /// so keep server-side decorations rather than letting transparent drop
 /// shadows intercept clicks underneath.
-pub(super) fn requested_decorations(wayland: bool) -> Option<WindowDecorations> {
-    wayland.then_some(WindowDecorations::Client)
+///
+/// `desktop` is `XDG_CURRENT_DESKTOP`, a list separated by colons.
+pub(super) fn requested_decorations(
+    wayland: bool,
+    desktop: Option<&str>,
+) -> Option<WindowDecorations> {
+    let niri = desktop.is_some_and(|names| names.split(':').any(|name| name == "niri"));
+    (wayland && !niri).then_some(WindowDecorations::Client)
 }
 
 /// The saved content width, or the default [`layout::metrics::WIDTH`].
@@ -164,7 +172,8 @@ pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     if let Some(titlebar) = &mut options.titlebar {
         titlebar.title = Some("Kurrency".into());
     }
-    options.window_decorations = requested_decorations(on_wayland(cx));
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    options.window_decorations = requested_decorations(on_wayland(cx), desktop.as_deref());
     // Open at the height that fits the list, so floating window
     // managers get a compact size hint; the view keeps fitting it.
     // The remembered position and width come back when they are

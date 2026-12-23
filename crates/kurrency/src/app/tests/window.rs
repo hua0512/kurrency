@@ -13,11 +13,13 @@ fn set_decorations(cx: &mut VisualTestContext, decorations: Decorations) {
 
 #[gpui_kit::test]
 fn window_options_requests_csd_only_on_wayland_and_sets_app_id(cx: &mut TestAppContext) {
-    assert_eq!(
-        super::super::window::requested_decorations(true),
-        Some(WindowDecorations::Client)
-    );
-    assert_eq!(super::super::window::requested_decorations(false), None);
+    let requested = super::super::window::requested_decorations;
+    let client = Some(WindowDecorations::Client);
+    assert_eq!(requested(true, None), client);
+    assert_eq!(requested(true, Some("KDE")), client);
+    assert_eq!(requested(false, Some("KDE")), None);
+    // niri grants what is asked for; its own setting decides.
+    assert_eq!(requested(true, Some("niri")), None);
     let options = cx.update(|cx| {
         gpui_kit::init(cx);
         window_options(cx)
