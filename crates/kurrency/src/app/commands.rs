@@ -34,7 +34,7 @@ impl KurrencyApp {
     pub(crate) fn palette_command(&self, query: &str, cx: &App) -> Option<Command> {
         let list: Vec<String> = self.rows.iter().map(|row| row.code.clone()).collect();
         let listed = |code: &String| list.contains(code);
-        let command = command::parse(query, &list).command?;
+        let command = command::parse(query, &list, self.fmt.style).command?;
         let ok = match &command {
             Command::SetAmount { code, .. } => self.known(code, cx),
             Command::Add(code) => !listed(code) && self.known(code, cx),
@@ -110,7 +110,7 @@ impl KurrencyApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let list: Vec<String> = self.rows.iter().map(|row| row.code.clone()).collect();
-        let Some(price) = paste::parse_price(text, &list) else {
+        let Some(price) = paste::parse_price(text, &list, self.fmt.style) else {
             return false;
         };
         match price.code {
@@ -171,7 +171,7 @@ impl KurrencyApp {
             return;
         }
         let list: Vec<String> = self.rows.iter().map(|row| row.code.clone()).collect();
-        let Some(price) = paste::parse_price(trimmed, &list) else {
+        let Some(price) = paste::parse_price(trimmed, &list, self.fmt.style) else {
             return;
         };
         let Some(code) = price.code else {

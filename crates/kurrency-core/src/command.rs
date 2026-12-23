@@ -38,8 +38,9 @@ pub struct Query {
     pub search: String,
 }
 
-/// Reads a palette query. `list` is the user's currencies, anchor first.
-pub fn parse(query: &str, list: &[String]) -> Query {
+/// Reads a palette query. `list` is the user's currencies, anchor first, and
+/// `style` how they write numbers.
+pub fn parse(query: &str, list: &[String], style: money::NumberStyle) -> Query {
     let query = query.trim();
     let resolve = |token: &str| paste::resolve_currency(token, list);
 
@@ -70,7 +71,7 @@ pub fn parse(query: &str, list: &[String]) -> Query {
             search: if quote.is_empty() { base } else { quote }.to_string(),
         };
     }
-    if let Some(price) = paste::parse_price(query, list) {
+    if let Some(price) = paste::parse_typed(query, list, style) {
         let code = price.code.or_else(|| list.first().cloned());
         return Query {
             search: code.clone().unwrap_or_default(),
@@ -267,7 +268,11 @@ mod tests {
     }
 
     fn command(query: &str) -> Option<Command> {
-        parse(query, &list()).command
+        parsed(query).command
+    }
+
+    fn parsed(query: &str) -> Query {
+        parse(query, &list(), money::NumberStyle::COMMA_DOT)
     }
 
     #[test]
@@ -282,8 +287,8 @@ mod tests {
         assert_eq!(command("gbp > jpy"), pair("GBP", "JPY"));
         assert_eq!(command("eur>eur"), None);
         assert_eq!(command("eur>"), None);
-        assert_eq!(parse("eur>u", &list()).search, "u");
-        assert_eq!(parse("eur>", &list()).search, "eur");
+        assert_eq!(parsed("eur>u").search, "u");
+        assert_eq!(parsed("eur>").search, "eur");
     }
 
     #[test]

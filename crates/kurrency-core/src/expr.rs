@@ -2,7 +2,7 @@
 //!
 //! Supports `+ - * /` (also `×` and `÷`), percentages (`100+8.5%`, `200-15%`,
 //! `50%`), parentheses, unary signs, decimal numbers with optional thousands
-//! separators (in the chosen number style), and the `k` (×1 000) and `m`
+//! separators (read by [`crate::number`]), and the `k` (×1 000) and `m`
 //! (×1 000 000) suffixes on numbers and parenthesised groups. All arithmetic
 //! is exact [`Decimal`] arithmetic with overflow checks.
 //!
@@ -13,6 +13,7 @@ use std::fmt;
 use rust_decimal::Decimal;
 
 use crate::money::NumberStyle;
+use crate::number::{self, Lone, Number, Reading};
 
 /// Why an expression could not be evaluated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl std::error::Error for ExprError {}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
-    Num(Decimal),
+    Num(Number),
     Plus,
     Minus,
     Star,
@@ -65,47 +66,28 @@ enum Token {
     Percent,
 }
 
-/// Stands for a `.` in `1.234,56` style until the literal is read whole.
-const MAYBE_POINT: char = '\'';
-
-/// In `1.234,56` style, whether the `.`s (marked [`MAYBE_POINT`]) of a
-/// literal are grouping or a decimal point. With a `,` in the literal they
-/// group; without one they group only when the literal is shaped like
-/// grouped thousands (`1.234`, `12.345.678`), so `12.5` and `0.250` keep
-/// working as decimals.
-fn resolve_dots(literal: &str) -> String {
-    if !literal.contains(MAYBE_POINT) {
-        return literal.to_string();
-    }
-    let grouped = match literal.find('.') {
-        // Grouping only before the decimal comma (`1,5.5` is no number).
-        Some(point) => !literal[point..].contains(MAYBE_POINT),
-        None => {
-            let mut parts = literal.split(MAYBE_POINT);
-            let lead = parts.next().unwrap_or_default();
-            (1..=3).contains(&lead.len())
-                && !lead.starts_with('0')
-                && parts.all(|part| part.len() == 3)
-        }
+/// The number literal at the start of `text`: digits, `.`, `,` and grouping
+/// separators. A plain space belongs to it only between thousands
+/// (`1 234`), so that `2 3` stays two numbers.
+fn literal(text: &str) -> &str {
+    let thousands_follow = |at: usize| {
+        let before = text[..at].bytes().rev().take_while(u8::is_ascii_digit);
+        let after = text[at + 1..].bytes().take_while(u8::is_ascii_digit);
+        (1..=3).contains(&before.count()) && after.count() == 3
     };
-    if grouped {
-        literal.replace(MAYBE_POINT, "")
-    } else {
-        literal.replace(MAYBE_POINT, ".")
-    }
+    let end = text
+        .char_indices()
+        .find(|&(at, c)| match c {
+            ' ' => !thousands_follow(at),
+            c => !(c.is_ascii_digit() || matches!(c, '.' | ',') || number::is_grouping_only(c)),
+        })
+        .map_or(text.len(), |(at, _)| at);
+    &text[..end]
 }
 
 fn tokenize(input: &str, style: NumberStyle) -> Result<Vec<(usize, Token)>, ExprError> {
-    // Grouping separators are accepted and ignored; the decimal separator
-    // reads as the point. In the comma-decimal styles `,` is only ever the
-    // point (never grouping), and `.` is read as well: in `1 234,56` it is a
-    // point, and in `1.234,56` it groups or is a point by the literal's
-    // shape (see `resolve_dots`).
-    let dots_group = style.group == '.';
-    let is_point = |c: char| c == style.decimal || (c == '.' && !dots_group);
-    let is_group = |c: char| {
-        !is_point(c) && (c == style.group || matches!(c, ',' | '_' | '\u{202f}' | '\u{a0}'))
-    };
+    // Offsets are into this plain form.
+    let input = number::half_width(input);
     let mut tokens = Vec::new();
     let mut chars = input.char_indices().peekable();
     while let Some(&(at, c)) = chars.peek() {
@@ -113,28 +95,12 @@ fn tokenize(input: &str, style: NumberStyle) -> Result<Vec<(usize, Token)>, Expr
             c if c.is_whitespace() => {
                 chars.next();
             }
-            c if c.is_ascii_digit() || is_point(c) || c == '.' => {
-                let mut literal = String::new();
-                while let Some(&(_, c)) = chars.peek() {
-                    if c.is_ascii_digit() {
-                        literal.push(c);
-                    } else if is_point(c) {
-                        literal.push('.');
-                    } else if dots_group && c == '.' {
-                        literal.push(MAYBE_POINT);
-                    } else if !is_group(c) {
-                        break;
-                    }
-                    chars.next();
-                }
-                let literal = resolve_dots(&literal);
-                if literal == "." || literal.is_empty() || literal.matches('.').count() > 1 {
-                    return Err(ExprError::BadNumber);
-                }
-                let value = literal
-                    .parse::<Decimal>()
-                    .map_err(|_| ExprError::BadNumber)?;
-                tokens.push((at, Token::Num(value)));
+            '0'..='9' | '.' | ',' => {
+                let literal = literal(&input[at..]);
+                let number = number::read(literal, style, Lone::ByStyle, Reading::Typed)
+                    .ok_or(ExprError::BadNumber)?;
+                while chars.next_if(|(i, _)| *i < at + literal.len()).is_some() {}
+                tokens.push((at, Token::Num(number)));
             }
             '+' => {
                 chars.next();
@@ -168,7 +134,7 @@ fn tokenize(input: &str, style: NumberStyle) -> Result<Vec<(usize, Token)>, Expr
                 chars.next();
                 tokens.push((at, Token::Suffix(Decimal::from(1_000_000))));
             }
-            '%' | '％' => {
+            '%' => {
                 chars.next();
                 tokens.push((at, Token::Percent));
             }
@@ -271,7 +237,7 @@ impl Parser {
     /// primary := (number | '(' expr ')') (suffix | '%')*
     fn primary(&mut self) -> Result<(Decimal, bool), ExprError> {
         let mut value = match self.next() {
-            Some(Token::Num(n)) => n,
+            Some(Token::Num(n)) => n.value,
             Some(Token::LParen) => {
                 let inner = self.expr()?;
                 match self.next() {
@@ -330,10 +296,21 @@ pub fn eval_in(input: &str, style: NumberStyle) -> Result<Decimal, ExprError> {
     Ok(value.normalize())
 }
 
-/// Whether the input is a single plain number (no operators or suffixes) in
-/// `style`, so a "= result" hint would only repeat it.
-pub fn is_plain_number_in(input: &str, style: NumberStyle) -> bool {
-    matches!(tokenize(input, style).as_deref(), Ok([(_, Token::Num(_))]))
+/// The value of a single plain number (no operators or suffixes).
+pub(crate) fn plain_number_in(input: &str, style: NumberStyle) -> Option<Decimal> {
+    match tokenize(input, style).as_deref() {
+        Ok([(_, Token::Num(number))]) => Some(number.value.normalize()),
+        _ => None,
+    }
+}
+
+/// Whether a "= result" hint only repeats the input: a single plain number
+/// written as `style` writes it. `45,99` in `1,234.56` is worth a hint.
+pub fn is_plain_in(input: &str, style: NumberStyle) -> bool {
+    matches!(
+        tokenize(input, style).as_deref(),
+        Ok([(_, Token::Num(Number { foreign: false, .. }))])
+    )
 }
 
 #[cfg(test)]
@@ -386,7 +363,7 @@ mod tests {
         );
     }
 
-    /// With a comma decimal, `,` is always the point and never groups, and
+    /// With a comma decimal, a lone `,` is the point and never groups, and
     /// `.` still works as a point unless it is plainly grouping thousands.
     #[test]
     fn comma_decimal_expressions() {
@@ -408,7 +385,8 @@ mod tests {
         assert_eq!(eval_in("0.250", dot), Ok(d("0.25")));
         assert_eq!(eval_in("1234.5", dot), Ok(d("1234.5")));
         assert_eq!(eval_in("1.2.3", dot), Err(ExprError::BadNumber));
-        assert_eq!(eval_in("1.234.5", dot), Err(ExprError::BadNumber));
+        // On the way to `1.234.567`.
+        assert_eq!(eval_in("1.234.5", dot), Ok(d("12345")));
         // `1 234,56` groups with a narrow or plain no-break space, and a `.`
         // is always a point there.
         let space = NumberStyle::SPACE_COMMA;
@@ -416,5 +394,26 @@ mod tests {
         assert_eq!(eval_in("1\u{a0}234.5", space), Ok(d("1234.5")));
         assert_eq!(eval_in("2 3", space), Err(ExprError::TrailingInput(2)));
         assert_eq!(eval_in("1.234", space), Ok(d("1.234")));
+    }
+    /// A comma decimal typed or pasted into the default `1,234.56` style is
+    /// a decimal, never a hundred times the amount.
+    #[test]
+    fn foreign_decimals() {
+        let us = NumberStyle::COMMA_DOT;
+        assert_eq!(eval("45,99"), Ok(d("45.99")));
+        assert_eq!(eval("1.234,56*2"), Ok(d("2469.12")));
+        assert_eq!(eval("1,234"), Ok(d("1234")));
+        assert_eq!(eval("1 234.5+1"), Ok(d("1235.5")));
+        assert_eq!(eval("（１２。５＋３）×２％"), Ok(d("0.31")));
+        assert_eq!(eval("1'234 567"), Err(ExprError::BadNumber));
+        assert_eq!(eval("2024 100"), Err(ExprError::TrailingInput(5)));
+        // The hint shows how an unusual number was read.
+        assert!(is_plain_in("45.99", us));
+        assert!(is_plain_in("1,234.5", us));
+        assert!(!is_plain_in("45,99", us));
+        assert!(!is_plain_in("45+1", us));
+        assert!(is_plain_in("45,99", NumberStyle::DOT_COMMA));
+        assert_eq!(plain_number_in("45,99", us), Some(d("45.99")));
+        assert_eq!(plain_number_in("45+1", us), None);
     }
 }

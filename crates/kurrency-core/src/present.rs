@@ -175,7 +175,8 @@ pub enum TypeAnywhere {
 /// Classifies the text a key would type. `with_command_modifier` is true when
 /// Ctrl, Alt, Cmd or Fn is held, which never types. `decimal` is the number
 /// format's decimal separator: with `,` (`1.234,56`, `1 234,56`) a comma
-/// starts an amount too, like `.` does.
+/// starts an amount too, like `.` does. Full-width digits (`７`) count as
+/// plain ones.
 pub fn classify_key(
     key_char: Option<&str>,
     with_command_modifier: bool,
@@ -184,7 +185,8 @@ pub fn classify_key(
     if with_command_modifier {
         return TypeAnywhere::Ignore;
     }
-    let mut chars = key_char.unwrap_or_default().chars();
+    let text = crate::number::half_width(key_char.unwrap_or_default());
+    let mut chars = text.chars();
     let (Some(ch), None) = (chars.next(), chars.next()) else {
         return TypeAnywhere::Ignore;
     };
@@ -206,10 +208,8 @@ pub fn step_amount(
 ) -> Option<Decimal> {
     let current = if text.trim().is_empty() {
         Decimal::ZERO
-    } else if crate::expr::is_plain_number_in(text, style) {
-        crate::expr::eval_in(text, style).ok()?
     } else {
-        return None;
+        crate::expr::plain_number_in(text, style)?
     };
     let step = if shift { Decimal::TEN } else { Decimal::ONE };
     let next = if up {
@@ -397,6 +397,7 @@ mod tests {
         assert_eq!(classify_key(Some(" "), false, '.'), Ignore);
         assert_eq!(classify_key(Some("+"), false, '.'), Ignore);
         assert_eq!(classify_key(Some("ab"), false, '.'), Ignore);
+        assert_eq!(classify_key(Some("７"), false, '.'), Amount('7'));
         assert_eq!(classify_key(None, false, '.'), Ignore);
         // A comma starts an amount only where it is the decimal separator.
         assert_eq!(classify_key(Some(","), false, '.'), Ignore);

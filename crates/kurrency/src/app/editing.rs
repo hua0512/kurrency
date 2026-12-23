@@ -102,7 +102,7 @@ impl KurrencyApp {
         match expr::eval_in(&text, style) {
             Ok(value) => {
                 self.amount = Some(value);
-                self.echo = (!expr::is_plain_number_in(&text, style))
+                self.echo = (!expr::is_plain_in(&text, style))
                     .then(|| present::echo_text(value, self.fmt.dp(&code), style).into());
             }
             Err(expr::ExprError::Empty) => {

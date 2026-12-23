@@ -6,6 +6,7 @@
 //! - [`money`]: currency metadata, conversion, rounding and number formats;
 //! - [`present`]: how amounts, daily changes and rates read on screen, and
 //!   what a keystroke means outside a text input;
+//! - `number`: how a written number reads, for typing and pasting alike;
 //! - [`command`] and [`paste`]: the palette's commands and search, and prices
 //!   read from the clipboard;
 //! - [`rates`]: the rate tables, their providers' formats, the caches, the
@@ -22,6 +23,7 @@ pub mod expr;
 mod generated;
 pub mod i18n;
 pub mod money;
+mod number;
 pub mod paste;
 pub(crate) mod paths;
 pub mod present;

@@ -132,7 +132,7 @@ pub(crate) fn open_mode(
                     .read_with(cx, |app, cx| {
                         let list: Vec<String> =
                             app.rows.iter().map(|row| row.code.clone()).collect();
-                        let parsed = command::parse(&query, &list);
+                        let parsed = command::parse(&query, &list, app.fmt.style);
                         let command = (mode == PickerMode::Default)
                             .then(|| app.palette_command(&query, cx))
                             .flatten();

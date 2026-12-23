@@ -5,19 +5,19 @@
 //! - The currency is an ISO code (any case), a symbol (`€`, `HK$`, `kr`), or a
 //!   common Chinese name (`港币`), before or after the number. Ambiguous
 //!   symbols are resolved against the user's list, see [`resolve_currency`].
-//! - Both decimal conventions are read: when a number has two kinds of
-//!   separator the last one is the decimal point (`1.234,56`, `1,234.56`);
-//!   a single `.` or `,` followed by exactly three digits groups thousands
-//!   (`1,200`, `1.200`), otherwise it is the decimal point (`45,99`).
+//! - Both decimal conventions are read, by the rules of [`crate::number`].
+//!   A single `.` or `,` before exactly three digits (`1,200`, `1.200`)
+//!   groups thousands in a price with a currency, which has two decimals at
+//!   most; a currency with three (`KWD 1.200`) and a bare number follow the
+//!   user's number style.
 //! - `k` and `m` multiply by a thousand and a million (`£1.2k`).
 //!
 //! Plain Rust without GPUI.
 
-use std::str::FromStr;
-
 use rust_decimal::Decimal;
 
-use crate::money;
+use crate::money::{self, NumberStyle};
+use crate::number::{self, Lone, Reading};
 
 /// A parsed price. `code` is `None` when the text is just a number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,17 +40,41 @@ const YENS: [&str; 2] = ["JPY", "CNY"];
 /// Currencies written with a bare `kr`.
 const KRONER: [&str; 4] = ["SEK", "NOK", "DKK", "ISK"];
 
-/// Reads `text` as a price. `list` is the user's currencies, anchor first;
-/// it decides ambiguous symbols.
-pub fn parse_price(text: &str, list: &[String]) -> Option<Price> {
+/// Reads pasted `text` as a price. `list` is the user's currencies, anchor
+/// first; it decides ambiguous symbols. `style` is the user's number style.
+pub fn parse_price(text: &str, list: &[String], style: NumberStyle) -> Option<Price> {
+    read_price(text, list, |number, code, scaled| {
+        // A price has at most as many decimals as its currency.
+        let priced = code.is_some_and(|code| money::minor_units(code) < 3);
+        let lone = if priced && !scaled {
+            Lone::Thousands
+        } else {
+            Lone::ByStyle
+        };
+        Some(number::read(number, style, lone, Reading::Whole)?.value)
+    })
+}
+
+/// Reads a price typed into the palette (`50 gbp`): like [`parse_price`],
+/// but `1.200` always follows the user's number style, as it does in the
+/// amount field.
+pub(crate) fn parse_typed(text: &str, list: &[String], style: NumberStyle) -> Option<Price> {
+    read_price(text, list, |number, _, _| {
+        Some(number::read(number, style, Lone::ByStyle, Reading::Typed)?.value)
+    })
+}
+
+/// Splits `text` into a currency and a number, which `read` turns into a
+/// value, given the currency and whether `k` or `m` follows the number.
+fn read_price(
+    text: &str,
+    list: &[String],
+    read: impl Fn(&str, Option<&str>, bool) -> Option<Decimal>,
+) -> Option<Price> {
     let text = normalize(text)?;
-    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let start = number_start(&text)?;
     let (prefix, rest) = text.split_at(start);
     let (number, multiplier, suffix) = split_number(rest);
-    let mut amount = parse_number(number)?;
-    if let Some(multiplier) = multiplier {
-        amount = amount.checked_mul(multiplier)?;
-    }
 
     let (prefix, suffix) = (prefix.trim(), suffix.trim());
     let code = match (prefix.is_empty(), suffix.is_empty()) {
@@ -66,10 +90,25 @@ pub fn parse_price(text: &str, list: &[String]) -> Option<Price> {
             Some(before)
         }
     };
+    let mut amount = read(number, code.as_deref(), multiplier.is_some())?;
+    if let Some(multiplier) = multiplier {
+        amount = amount.checked_mul(multiplier)?;
+    }
     Some(Price {
         code,
         amount: amount.normalize(),
     })
+}
+
+/// Where the number starts: its first digit, or the decimal point before it
+/// (`.99`, `€ .50`) when that is not the end of the currency (`Fr.12`).
+fn number_start(text: &str) -> Option<usize> {
+    let digit = text.find(|c: char| c.is_ascii_digit())?;
+    let before = &text[..digit];
+    match before.strip_suffix(['.', ',']) {
+        Some(rest) if !rest.ends_with(char::is_alphabetic) => Some(digit - 1),
+        _ => Some(digit),
+    }
 }
 
 /// One line, with the various spaces and full-width forms made plain.
@@ -79,15 +118,10 @@ fn normalize(text: &str) -> Option<String> {
         return None;
     }
     Some(
-        text.chars()
+        number::half_width(text)
+            .chars()
             .map(|c| match c {
-                '\u{a0}' | '\u{202f}' | '\u{2009}' | '\u{2007}' | '\u{3000}' => ' ',
-                '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
-                '，' => ',',
-                '．' => '.',
-                '＄' => '$',
-                '￥' => '¥',
-                '￡' => '£',
+                '\u{a0}' | '\u{202f}' | '\u{2009}' | '\u{2007}' => ' ',
                 '’' => '\'',
                 c => c,
             })
@@ -96,8 +130,9 @@ fn normalize(text: &str) -> Option<String> {
 }
 
 /// Splits `digits[seps digits]… [k|m] rest` off the start of `text`, which
-/// starts with a digit. A separator only counts when a digit follows it, and
-/// `k`/`m` only when no letter follows (`5mxn` is 5 MXN).
+/// starts with a digit or a decimal point. A separator only counts when a
+/// digit follows it, and `k`/`m` only when no letter follows (`5mxn` is
+/// 5 MXN).
 fn split_number(text: &str) -> (&str, Option<Decimal>, &str) {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut end = 0;
@@ -133,63 +168,6 @@ fn split_number(text: &str) -> (&str, Option<Decimal>, &str) {
         }
     }
     (number, multiplier, rest)
-}
-
-/// `1,234.56`, `1.234,56`, `1 234,56`, `1'234.5`, `1,200`, `45,99`.
-fn parse_number(text: &str) -> Option<Decimal> {
-    let seps: Vec<(usize, char)> = text
-        .char_indices()
-        .filter(|(_, c)| !c.is_ascii_digit())
-        .collect();
-    let Some(&(last_at, last)) = seps.last() else {
-        return Decimal::from_str(text).ok();
-    };
-    let mut kinds: Vec<char> = seps.iter().map(|(_, c)| *c).collect();
-    kinds.dedup();
-    let mut sorted = kinds.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
-
-    let decimal_at = match sorted.len() {
-        1 => {
-            let grouping_only = matches!(last, ' ' | '\'') || seps.len() > 1;
-            let before = &text[..last_at];
-            let after = &text[last_at + 1..];
-            let thousands =
-                grouping_only || (after.len() == 3 && before.len() <= 3 && before != "0");
-            (!thousands).then_some(last_at)
-        }
-        2 => {
-            // The last separator is the decimal point; it appears once, after
-            // every grouping separator.
-            if matches!(last, ' ' | '\'') || seps.iter().filter(|(_, c)| *c == last).count() != 1 {
-                return None;
-            }
-            Some(last_at)
-        }
-        _ => return None,
-    };
-
-    let (int_part, frac) = match decimal_at {
-        Some(at) => (&text[..at], &text[at + 1..]),
-        None => (text, ""),
-    };
-    let groups: Vec<&str> = int_part.split(|c: char| !c.is_ascii_digit()).collect();
-    if groups.len() > 1 {
-        // Thousands groups: the last has three digits, the others one to
-        // three (Indian 1,00,000 included).
-        let (tail, head) = groups.split_last()?;
-        if tail.len() != 3 || head.iter().any(|g| g.is_empty() || g.len() > 3) {
-            return None;
-        }
-    }
-    let digits: String = groups.concat();
-    let literal = if frac.is_empty() {
-        digits
-    } else {
-        format!("{digits}.{frac}")
-    };
-    Decimal::from_str(&literal).ok()
 }
 
 /// The ISO code for a currency token: a code in any case (`hkd`), a symbol
@@ -283,6 +261,8 @@ fn pick_dollar(list: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use super::*;
 
     fn d(s: &str) -> Decimal {
@@ -299,7 +279,15 @@ mod tests {
     }
 
     fn parse_with(text: &str, codes: &[&str]) -> Option<(Option<String>, Decimal)> {
-        parse_price(text, &list(codes)).map(|price| (price.code, price.amount))
+        parse_in(text, codes, NumberStyle::COMMA_DOT)
+    }
+
+    fn parse_in(
+        text: &str,
+        codes: &[&str],
+        style: NumberStyle,
+    ) -> Option<(Option<String>, Decimal)> {
+        parse_price(text, &list(codes), style).map(|price| (price.code, price.amount))
     }
 
     fn priced(code: &str, amount: &str) -> Option<(Option<String>, Decimal)> {
@@ -324,8 +312,9 @@ mod tests {
         assert_eq!(p("1 234,56 €"), priced("EUR", "1234.56"));
         assert_eq!(p("1\u{a0}234,56 €"), priced("EUR", "1234.56"));
         assert_eq!(p("CHF 1'234.50"), priced("CHF", "1234.5"));
-        // One separator: three digits after it group thousands.
-        assert_eq!(p("1.200"), Some((None, d("1200"))));
+        assert_eq!(p(".99"), Some((None, d("0.99"))));
+        assert_eq!(p("€ .50"), priced("EUR", "0.5"));
+        assert_eq!(p("Fr.12"), priced("CHF", "12"));
         assert_eq!(p("12,500 JPY"), priced("JPY", "12500"));
         assert_eq!(p("0.125"), Some((None, d("0.125"))));
         assert_eq!(p("45,9"), Some((None, d("45.9"))));
@@ -371,6 +360,7 @@ mod tests {
     fn full_width_forms() {
         assert_eq!(p("￥１，２００"), priced("JPY", "1200"));
         assert_eq!(p("＄５"), priced("USD", "5"));
+        assert_eq!(p("４５．５元。"), priced("CNY", "45.5"));
     }
 
     #[test]
@@ -402,5 +392,48 @@ mod tests {
     fn codes_outside_iso_only_when_listed() {
         assert_eq!(p("5 XYZ"), None);
         assert_eq!(parse_with("5 xyz", &["USD", "XYZ"]), priced("XYZ", "5"));
+    }
+    /// `1.200`: thousands in a price, the user's style for a bare number or
+    /// a currency with three decimals.
+    #[test]
+    fn three_digits_after_one_separator() {
+        let (us, de) = (NumberStyle::COMMA_DOT, NumberStyle::DOT_COMMA);
+        for style in [us, de] {
+            for text in ["1.200 €", "€1,200"] {
+                assert_eq!(parse_in(text, &["USD"], style), priced("EUR", "1200"));
+            }
+        }
+        for (text, in_us, in_de) in [
+            ("1.200", "1.2", "1200"),
+            ("1,200", "1200", "1.2"),
+            ("KWD 1.200", "1.2", "1200"),
+            ("KWD 1,200", "1200", "1.2"),
+            // Thousands of thousands would be odd: `k` scales the number.
+            ("£1.250k", "1250", "1250000"),
+        ] {
+            assert_eq!(parse_in(text, &["USD"], us).unwrap().1, d(in_us), "{text}");
+            assert_eq!(parse_in(text, &["USD"], de).unwrap().1, d(in_de), "{text}");
+        }
+    }
+
+    /// Typed prices read their number like the amount field does.
+    #[test]
+    fn typed_prices_match_the_amount_field() {
+        for style in [
+            NumberStyle::COMMA_DOT,
+            NumberStyle::DOT_COMMA,
+            NumberStyle::SPACE_COMMA,
+        ] {
+            for number in [
+                "1.200", "1,200", "45,99", "45.99", "1,234.5", "1.234,5", "1 234", ".5",
+            ] {
+                let price = parse_typed(&format!("{number} eur"), &list(&["USD"]), style);
+                assert_eq!(
+                    price.map(|p| p.amount),
+                    crate::expr::eval_in(number, style).ok(),
+                    "{number} {style:?}"
+                );
+            }
+        }
     }
 }
