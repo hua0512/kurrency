@@ -289,19 +289,50 @@ pub struct Format {
 }
 
 impl Format {
-    /// The decimal places shown for `code`.
-    pub fn dp(&self, code: &str) -> u32 {
+    /// The decimal places shown for amounts in `code`.
+    fn dp(&self, code: &str) -> u32 {
         minor_units(code) + self.extra_dp
+    }
+
+    /// The decimal places shown for `value` in `code`: the currency's, or
+    /// for a very small value as many as its first two digits need, so that
+    /// 100 dong is `€0.0035` and not `€0.00`. Small means that the usual
+    /// places would leave one digit or none (`0.0126`), or for a currency
+    /// without decimals that it is less than one.
+    pub fn dp_of(&self, code: &str, value: Decimal) -> u32 {
+        /// Past this the value is as good as nothing.
+        const MAX_DP: u32 = 10;
+        let dp = self.dp(code);
+        let value = value.abs();
+        let small = Decimal::new(1, dp.saturating_sub(1).min(MAX_DP));
+        if value.is_zero() || value >= small {
+            return dp;
+        }
+        let Some(rounded) = value.round_sf(2) else {
+            return dp;
+        };
+        rounded.normalize().scale().clamp(dp, dp.max(MAX_DP))
+    }
+
+    /// Rounds `value` in `code` to what is shown, or a very small one to a
+    /// few more digits, so that converting it back gives the same amount.
+    pub fn round(&self, code: &str, value: Decimal) -> Decimal {
+        let rounded = if self.dp_of(code, value) > self.dp(code) {
+            value.round_sf(6).unwrap_or(value)
+        } else {
+            round_to(value, self.dp(code))
+        };
+        rounded.normalize()
     }
 
     /// `value` in `code`, rounded and grouped (`1.119,50`).
     pub fn amount(&self, code: &str, value: Decimal) -> String {
-        format_amount_in(value, self.dp(code), self.style)
+        format_amount_in(value, self.dp_of(code, value), self.style)
     }
 
     /// The raw number of `value` in `code`, for editing and the clipboard.
     pub fn raw(&self, code: &str, value: Decimal) -> String {
-        raw_amount_in(value, self.dp(code), self.style)
+        raw_amount_in(value, self.dp_of(code, value), self.style)
     }
 }
 
@@ -423,6 +454,39 @@ mod tests {
         assert_eq!(format_amount(d("0"), 0), "0");
         assert_eq!(format_amount(d("-0.001"), 2), "0.00");
         assert_eq!(format_amount(d("999"), 2), "999.00");
+    }
+
+    /// Very small amounts show two digits, not zero.
+    #[test]
+    fn small_amounts() {
+        let fmt = Format::default();
+        for (code, value, shown) in [
+            ("EUR", "0.003512", "0.0035"),
+            ("EUR", "-0.003512", "-0.0035"),
+            ("USD", "0.0126", "0.013"),
+            ("USD", "0.0996", "0.10"),
+            ("USD", "0.05", "0.05"),
+            ("USD", "0.050001", "0.05"),
+            ("USD", "0.126", "0.13"),
+            ("USD", "0", "0.00"),
+            ("JPY", "0.6431", "0.64"),
+            ("JPY", "0.9999", "1"),
+            ("JPY", "1.6", "2"),
+            ("KWD", "0.00126", "0.0013"),
+            ("KWD", "0.0126", "0.013"),
+            ("USD", "0.0000000000000001", "0.0000000000"),
+        ] {
+            assert_eq!(fmt.amount(code, d(value)), shown, "{value} {code}");
+        }
+        assert_eq!(fmt.raw("EUR", d("0.003512")), "0.0035");
+        let extra = Format { extra_dp: 2, ..fmt };
+        assert_eq!(extra.amount("USD", d("0.0126")), "0.0126");
+        assert_eq!(extra.amount("USD", d("0.000126")), "0.00013");
+
+        // Rounding for a new anchor keeps such a value convertible.
+        assert_eq!(fmt.round("EUR", d("0.00351234567")), d("0.00351235"));
+        assert_eq!(fmt.round("EUR", d("89.146")), d("89.15"));
+        assert_eq!(fmt.round("JPY", d("15818.4")), d("15818"));
     }
 
     #[test]

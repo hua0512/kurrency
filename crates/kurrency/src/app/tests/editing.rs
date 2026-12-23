@@ -153,3 +153,54 @@ fn quick_amounts_and_stepping(cx: &mut TestAppContext) {
     assert_eq!(amount(&app, cx), Some(d("2000")));
     assert_eq!(focused_row(&app, cx).as_deref(), Some("EUR"));
 }
+
+/// `45,99` is 45.99 in the default `1,234.56` format too, and the echo says
+/// how it was read.
+#[gpui_kit::test]
+fn a_foreign_decimal_comma_is_a_decimal(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, None);
+    click(cx, "anchor-amount");
+    cx.simulate_input("45,99");
+    assert_eq!(amount(&app, cx), Some(d("45.99")));
+    assert_eq!(echo(&app, cx).as_deref(), Some("= 45.99"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(input_text(&app, cx), "45.99");
+
+    // Grouping as the format writes it needs no echo.
+    cx.simulate_keystrokes(&keys("ctrl-a"));
+    cx.simulate_input("1,234.5");
+    assert_eq!(amount(&app, cx), Some(d("1234.5")));
+    assert_eq!(echo(&app, cx), None);
+}
+
+/// Holding ↑ is one undo step, so it does not push the others out.
+#[gpui_kit::test]
+fn steps_in_a_row_undo_together(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, None);
+    click(cx, "quick-1k");
+    click(cx, "anchor-amount");
+    for _ in 0..60 {
+        cx.simulate_keystrokes("up");
+    }
+    assert_eq!(amount(&app, cx), Some(d("1060")));
+    // Typing starts another run.
+    cx.simulate_keystrokes(&keys("ctrl-a"));
+    cx.simulate_input("7");
+    cx.simulate_keystrokes("up up escape");
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(amount(&app, cx), Some(d("9")));
+
+    for expected in ["1060", "1000", "100", "100"] {
+        cx.simulate_keystrokes(&keys("ctrl-z"));
+        assert_eq!(amount(&app, cx), Some(d(expected)));
+    }
+    // Stepping after an undo is a new run, which drops the redo steps.
+    cx.simulate_keystrokes(&keys("ctrl-shift-z"));
+    click(cx, "anchor-amount");
+    cx.simulate_keystrokes("up escape");
+    draw(cx);
+    cx.simulate_keystrokes(&keys("ctrl-shift-z ctrl-z"));
+    assert_eq!(amount(&app, cx), Some(d("1000")));
+}

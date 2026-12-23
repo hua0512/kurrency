@@ -111,6 +111,12 @@ pub(crate) struct KurrencyApp {
     last_state: undo::Snapshot,
     /// Nested [`Self::batch`] calls: one undo step for several changes.
     batch: usize,
+    /// Counts the changes made, undone and redone, so a toast can tell
+    /// whether its own is still the last one.
+    changes: usize,
+    /// The state that the last ↑/↓ step left, which the next one joins into
+    /// the same undo step.
+    stepped: Option<undo::Snapshot>,
     /// When the window last moved or resized, for debouncing [`Self::_save_bounds`].
     bounds_changed_at: Option<Instant>,
     /// Saves the window's frame a moment after it stops moving.
@@ -291,6 +297,8 @@ impl KurrencyApp {
             history: undo::History::default(),
             last_state,
             batch: 0,
+            changes: 0,
+            stepped: None,
             bounds_changed_at: None,
             _save_bounds: None,
             motion: Default::default(),

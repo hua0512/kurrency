@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui_kit::component::ThemeMode;
-use gpui_kit::{Context, Window};
+use gpui_kit::{ClipboardItem, Context, Keystroke, Window};
 use kurrency_core::settings;
 
 use super::{KurrencyApp, PageView};
@@ -29,6 +29,9 @@ impl KurrencyApp {
     ///   otherwise catch without a pointer);
     /// - `KURRENCY_POINTER=chart:0.6` (or `row:2`) puts a synthetic pointer
     ///   there after 3.5s: the history chart's crosshair, a row's hover;
+    /// - `KURRENCY_KEYS="down shift-/"` presses those keys after 3s, separated
+    ///   by spaces, and `KURRENCY_CLIPBOARD="300 hkd"` fills the clipboard
+    ///   for them (`ctrl-v`);
     /// - `KURRENCY_DEMO=1` plays the scripted tour (`demo.rs`) after
     ///   `KURRENCY_DEMO_DELAY_MS` (3000 by default).
     ///
@@ -136,6 +139,33 @@ impl KurrencyApp {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.debug_drag(&code, slot, window, cx);
                 });
+            })
+            .detach();
+        }
+        if let Some(text) = var("KURRENCY_CLIPBOARD") {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if let Some(keys) = var("KURRENCY_KEYS") {
+            // `parse` takes a `'static` text; a debug run leaks a few bytes.
+            let keys: &'static str = keys.leak();
+            cx.spawn_in(window, async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(3000))
+                    .await;
+                for key in keys.split(' ').filter_map(|key| Keystroke::parse(key).ok()) {
+                    let key = Keystroke {
+                        key_char: (key.key.chars().count() == 1).then(|| key.key.clone()),
+                        ..key
+                    };
+                    let pressed = cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+                    if pressed.is_err() {
+                        return;
+                    }
+                    // Focus moves when the window draws.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
             })
             .detach();
         }

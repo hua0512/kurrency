@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Window};
 use kurrency_core::i18n::tr;
-use kurrency_core::money;
+use kurrency_core::rates::Source;
+use kurrency_core::settings::RateSource;
 use rust_decimal::Decimal;
 
 use super::{KurrencyApp, Row};
@@ -24,17 +25,40 @@ impl KurrencyApp {
         self.rates.read(cx).table().convert(amount, anchor, code)
     }
 
-    /// The row's value as a raw number for the clipboard (`15832`, `89.56`).
-    pub(crate) fn raw_value(&self, code: &str, cx: &App) -> Option<String> {
-        let value = self.value_of(code, cx)?;
-        Some(self.fmt.raw(code, value))
+    /// Whether the current rates include `code`. A listed currency can be
+    /// without one after a change of source.
+    pub(crate) fn is_rated(&self, code: &str, cx: &App) -> bool {
+        self.rates.read(cx).table().rate(code).is_some()
+    }
+
+    /// Whether `code` can take over as the anchor: not when it has no rate
+    /// and would turn a list of values into a list of dashes.
+    pub(super) fn can_anchor(&self, code: &str, cx: &App) -> bool {
+        self.is_rated(code, cx)
+            || self
+                .anchor()
+                .is_none_or(|anchor| !self.is_rated(anchor, cx))
+    }
+
+    /// Changes the amount to its value in `code`, the coming anchor, rounded
+    /// as it shows. Without a rate the number stays.
+    fn convert_amount_to(&mut self, code: &str, cx: &App) {
+        if let Some(value) = self.value_of(code, cx) {
+            self.amount = Some(self.fmt.round(code, value));
+        }
     }
 
     /// Makes the list row `ix` the anchor, swapping it with the old anchor.
     /// The new amount is the row's value rounded to its minor units, so
-    /// every other row keeps its value.
+    /// every other row keeps its value. A currency without a rate stays
+    /// where it is, with a toast saying why.
     pub(crate) fn promote(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix == 0 || ix >= self.rows.len() {
+            return;
+        }
+        if !self.can_anchor(&self.rows[ix].code, cx) {
+            let code = self.rows[ix].code.clone();
+            self.toast_unrated(&code, cx);
             return;
         }
         if self.editing.is_some() {
@@ -43,11 +67,7 @@ impl KurrencyApp {
             self.echo = None;
         }
         let code = self.rows[ix].code.clone();
-        if self.amount.is_some() {
-            self.amount = self
-                .value_of(&code, cx)
-                .map(|v| money::round_to(v, self.fmt.dp(&code)).normalize());
-        }
+        self.convert_amount_to(&code, cx);
         let version = self.motion.bump();
         self.motion.swap = Some(ui::motion::Swap {
             promoted: code.clone(),
@@ -73,6 +93,10 @@ impl KurrencyApp {
         cx: &mut Context<Self>,
     ) {
         if self.anchor() == Some(code) {
+            return;
+        }
+        if !self.can_anchor(code, cx) {
+            self.toast_unrated(code, cx);
             return;
         }
         self.batch(window, cx, |this, window, cx| {
@@ -105,10 +129,18 @@ impl KurrencyApp {
             return;
         }
         let _ = window;
-        self.rows.push(Row {
-            code: code.to_string(),
-            focus_handle: cx.focus_handle(),
-        });
+        self.insert_row(self.rows.len(), code, cx);
+    }
+
+    /// Adds `code` at `ix` of the list, growing its row into place.
+    pub(super) fn insert_row(&mut self, ix: usize, code: &str, cx: &mut Context<Self>) {
+        self.rows.insert(
+            ix,
+            Row {
+                code: code.to_string(),
+                focus_handle: cx.focus_handle(),
+            },
+        );
         if self.rows.len() > 1 {
             let version = self.motion.bump();
             self.motion.entering.insert(code.to_string(), version);
@@ -127,17 +159,19 @@ impl KurrencyApp {
         let Some(ix) = self.rows.iter().position(|row| row.code == code) else {
             return;
         };
-        // Keep the amount meaningful: the next row becomes the anchor.
+        // Keep the amount meaningful: the next row with a rate becomes the
+        // anchor.
         if ix == 0 {
             if self.editing.is_some() {
                 self.focus_handle.focus(window, cx);
                 self.editing = None;
                 self.echo = None;
             }
-            if let Some(next) = self.rows.get(1).map(|row| row.code.clone()) {
-                self.amount = self
-                    .value_of(&next, cx)
-                    .map(|v| money::round_to(v, self.fmt.dp(&next)).normalize());
+            let next = (1..self.rows.len()).find(|&ix| self.can_anchor(&self.rows[ix].code, cx));
+            if let Some(next) = next {
+                let row = self.rows.remove(next);
+                self.convert_amount_to(&row.code, cx);
+                self.rows.insert(1, row);
             }
         }
         self.rows.remove(ix);
@@ -155,18 +189,41 @@ impl KurrencyApp {
         }
         self.focus_handle.focus(window, cx);
         self.save_settings();
-        self.toast_removed(code, window, cx);
-        cx.notify();
-    }
-
-    /// "EUR removed · Undo", at the bottom of the window.
-    fn toast_removed(&mut self, code: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        // "EUR removed · Undo", at the bottom of the window.
         self.show_toast(
             tr!("toast.removed", code = code),
-            ui::toast::ToastAction::Undo,
+            ui::toast::ToastAction::Undo(ui::toast::Removed {
+                code: code.to_string(),
+                ix,
+                change: self.changes,
+            }),
             ui::toast::SHOW_FOR,
             cx,
         );
+        cx.notify();
+    }
+
+    /// Where the rates in use come from, for "No AED rate from ECB"; `None`
+    /// for the bundled snapshot.
+    pub(crate) fn rates_source(&self, cx: &App) -> Option<String> {
+        let source = self.rates.read(cx).table().source;
+        (source != Source::Bundled).then(|| source.display_name())
+    }
+
+    /// "No AED rate from ECB · Use Auto": the currency cannot be converted
+    /// with the chosen source.
+    pub(super) fn toast_unrated(&mut self, code: &str, cx: &mut Context<Self>) {
+        let message = match self.rates_source(cx) {
+            Some(source) => tr!("toast.no_rate", code = code, source = source),
+            None => tr!("toast.no_rate_yet", code = code),
+        };
+        let action = if self.prefs.rate_source == RateSource::Auto {
+            ui::toast::ToastAction::Dismiss
+        } else {
+            ui::toast::ToastAction::UseAutoSource
+        };
+        self.show_toast(message, action, ui::toast::SHOW_FOR, cx);
+        cx.notify();
     }
 
     /// Shows a bottom toast for `duration`, cancelling any earlier toast's timer.
@@ -215,13 +272,19 @@ impl KurrencyApp {
         .detach();
     }
 
-    /// Copies a row's raw value; a check mark flashes in place of its
+    /// Copies a row's value as a raw number (`89.56`), or `with_currency` as
+    /// it is shown (`1,089.56 EUR`); a check mark flashes in place of its
     /// change chip.
-    pub(crate) fn copy_row(&mut self, code: &str, cx: &mut Context<Self>) {
-        let Some(raw) = self.raw_value(code, cx) else {
+    pub(crate) fn copy_row(&mut self, code: &str, with_currency: bool, cx: &mut Context<Self>) {
+        let Some(value) = self.value_of(code, cx) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(raw));
+        let text = if with_currency {
+            format!("{} {code}", self.fmt.amount(code, value))
+        } else {
+            self.fmt.raw(code, value)
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let version = self.motion.bump();
         self.motion.copied = Some((code.to_string(), version));
         self.expire_motion(version, ui::motion::COPIED, cx);

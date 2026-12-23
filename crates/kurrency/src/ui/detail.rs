@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex, window_corner_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, actions, canvas, div, hsla,
     linear_color_stop, linear_gradient, px, relative,
@@ -189,6 +189,12 @@ impl DetailView {
         self.error.as_ref()
     }
 
+    /// The crosshair's point and the measured span.
+    #[cfg(test)]
+    pub(crate) fn scrub_state(&self) -> (Option<usize>, Option<(usize, usize)>) {
+        (self.hover_ix, self.drag_span())
+    }
+
     #[cfg(test)]
     pub(crate) fn is_loading(&self) -> bool {
         self.loading
@@ -313,6 +319,48 @@ impl DetailView {
         cx.emit(CloseDetail);
     }
 
+    /// ←/→ walk along the chart like the pointer does, with Shift measuring
+    /// from where they started; 1–5 pick the range and F flips the pair.
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = &event.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
+        match event.keystroke.key.as_str() {
+            "left" => self.walk(false, m.shift),
+            "right" => self.walk(true, m.shift),
+            _ if typed.eq_ignore_ascii_case("f") => self.flip(cx),
+            _ => {
+                let range = typed.parse().ok().and_then(|n: usize| n.checked_sub(1));
+                let Some(range) = range.and_then(|ix| Range::ALL.get(ix)) else {
+                    return;
+                };
+                self.set_range(*range, cx);
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Moves the crosshair one point; from rest it starts at the end of the
+    /// chart that the arrow comes from. `measure` keeps the span from where
+    /// it was before the first such step.
+    fn walk(&mut self, forward: bool, measure: bool) {
+        let Some(last) = self.derived.chart.len().checked_sub(1).filter(|&n| n > 0) else {
+            return;
+        };
+        let to = match self.hover_ix {
+            Some(ix) if forward => (ix + 1).min(last),
+            Some(ix) => ix.saturating_sub(1),
+            None if forward => 0,
+            None => last,
+        };
+        self.drag_start = measure.then(|| self.drag_start.or(self.hover_ix).unwrap_or(to));
+        self.drag_end = measure.then_some(to);
+        self.hover_ix = Some(to);
+    }
+
     /// The current rate: the newest history point, else the live table.
     fn current_rate(&self, cx: &App) -> Option<Decimal> {
         self.derived.stats.as_ref().map(|s| s.last).or_else(|| {
@@ -392,26 +440,26 @@ impl DetailView {
         if amount.is_zero() || rate.is_zero() {
             return None;
         }
-        let (target_code, converted, delta) = if self.base == self.anchor_code {
-            let now = amount * rate;
-            let diff = compare_rate.map(|cmp| now - amount * cmp);
-            (&self.quote, now, diff)
-        } else if self.quote == self.anchor_code {
-            let now = amount / rate;
-            let diff = compare_rate
-                .filter(|c| !c.is_zero())
-                .map(|cmp| now - amount / cmp);
-            (&self.base, now, diff)
-        } else {
-            return None;
-        };
+        // `None` for an amount too large to convert.
+        let (target_code, convert): (_, fn(Decimal, Decimal) -> Option<Decimal>) =
+            if self.base == self.anchor_code {
+                (&self.quote, |amount, rate| amount.checked_mul(rate))
+            } else if self.quote == self.anchor_code {
+                (&self.base, |amount, rate| amount.checked_div(rate))
+            } else {
+                return None;
+            };
+        let converted = convert(amount, rate)?;
+        let delta = compare_rate
+            .and_then(|compare| convert(amount, compare))
+            .and_then(|then| converted.checked_sub(then));
         let from = self.format_money(&self.anchor_code, amount);
         let to = self.format_money(target_code, converted);
         if !historical {
             return Some(tr!("detail.your_amount_now", from = from, to = to));
         }
         match delta {
-            Some(diff) if !money::round_to(diff, self.fmt.dp(target_code)).is_zero() => {
+            Some(diff) if self.changes_what_shows(target_code, converted, diff) => {
                 let sign = if diff.is_sign_positive() { "+" } else { "−" };
                 let delta_str = format!("{sign}{}", self.format_money(target_code, diff.abs()));
                 Some(tr!(
@@ -423,6 +471,12 @@ impl DetailView {
             }
             _ => Some(tr!("detail.your_amount", from = from, to = to)),
         }
+    }
+
+    /// Whether taking `diff` away changes the amount that `value` shows as.
+    fn changes_what_shows(&self, code: &str, value: Decimal, diff: Decimal) -> bool {
+        let dp = self.fmt.dp_of(code, value);
+        !money::round_to(diff, dp).is_zero()
     }
 
     fn format_delta(
@@ -480,11 +534,7 @@ impl DetailView {
             let start = &self.derived.chart[a];
             let end = &self.derived.chart[b];
             let delta = end.rate - start.rate;
-            let pct = if start.rate.is_zero() {
-                Decimal::ZERO
-            } else {
-                (delta * Decimal::ONE_HUNDRED / start.rate).round_dp(2)
-            };
+            let pct = history::percent_change(start.rate, end.rate);
             (
                 format!("{} → {}", start.label, end.label),
                 self.format_delta(delta, pct, None, cx),
@@ -498,7 +548,7 @@ impl DetailView {
             let badge = match first {
                 Some(f) if !f.is_zero() => {
                     let delta = p.rate - f;
-                    let pct = (delta * Decimal::ONE_HUNDRED / f).round_dp(2);
+                    let pct = history::percent_change(f, p.rate);
                     self.format_delta(delta, pct, None, cx)
                 }
                 _ => div().into_any_element(),
@@ -1011,6 +1061,7 @@ impl Render for DetailView {
         v_flex()
             .id("detail")
             .key_context(CONTEXT)
+            .on_key_down(cx.listener(Self::on_key_down))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::back))
             .size_full()

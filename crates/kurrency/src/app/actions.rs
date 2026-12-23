@@ -3,6 +3,7 @@
 //! keystroke to the view (type-anywhere, DESIGN §2).
 
 use gpui_kit::{Action, App, Context, KeyBinding, KeyDownEvent, SharedString, Window, actions};
+use kurrency_core::i18n::tr;
 use kurrency_core::present::{self, TypeAnywhere};
 
 use super::KurrencyApp;
@@ -19,6 +20,9 @@ actions!(
         SelectNext,
         Promote,
         CopyValue,
+        CopyWithCurrency,
+        RemoveRow,
+        ShowShortcuts,
         SwapAnchor,
         StepUp,
         StepDown,
@@ -59,6 +63,8 @@ pub(crate) fn shortcut(key: &'static str) -> &'static str {
         "r" => "ctrl-r",
         "c" if mac => "cmd-c",
         "c" => "ctrl-c",
+        "shift-c" if mac => "cmd-shift-c",
+        "shift-c" => "ctrl-shift-c",
         "," if mac => "cmd-,",
         "," => "ctrl-,",
         "enter" if mac => "cmd-enter",
@@ -83,6 +89,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(shortcut("r"), RefreshRates, None),
         KeyBinding::new(shortcut("k"), OpenPicker, None),
         KeyBinding::new(shortcut(","), OpenSettings, None),
+        KeyBinding::new("f1", ShowShortcuts, None),
         // ↑/↓ move between the rows (the input overrides them below).
         KeyBinding::new("up", SelectPrev, Some(CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(CONTEXT)),
@@ -91,8 +98,13 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(shortcut("v"), SmartPaste, Some(CONTEXT)),
         KeyBinding::new(shortcut("z"), UndoChange, Some(CONTEXT)),
         KeyBinding::new(shortcut("shift-z"), RedoChange, Some(CONTEXT)),
+        // Copying works without a focused row too; in the input, its own
+        // copy wins, being deeper.
+        KeyBinding::new(shortcut("c"), CopyValue, Some(CONTEXT)),
+        KeyBinding::new(shortcut("shift-c"), CopyWithCurrency, Some(CONTEXT)),
         KeyBinding::new("enter", Promote, Some(ROW_CONTEXT)),
-        KeyBinding::new(shortcut("c"), CopyValue, Some(ROW_CONTEXT)),
+        KeyBinding::new("delete", RemoveRow, Some(ROW_CONTEXT)),
+        KeyBinding::new("backspace", RemoveRow, Some(ROW_CONTEXT)),
         KeyBinding::new(shortcut("enter"), OpenDetail, Some(ROW_CONTEXT)),
         KeyBinding::new(shortcut("right"), OpenDetail, Some(ROW_CONTEXT)),
         // The keyboard way to reorder (dragging the grip is the other).
@@ -195,15 +207,41 @@ impl KurrencyApp {
         }
     }
 
-    pub(super) fn copy_focused(
+    /// Ctrl+C, or with Shift `with_currency`: copies the focused row, else
+    /// the one under the mouse, else the first.
+    pub(super) fn copy_current(
         &mut self,
-        _: &CopyValue,
+        with_currency: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page.is_some() {
+            return;
+        }
+        let code = match self.focused_row(window) {
+            Some(ix) => Some(self.rows[ix].code.clone()),
+            None => self
+                .hovered
+                .clone()
+                .or_else(|| self.rows.get(1).map(|row| row.code.clone())),
+        };
+        if let Some(code) = code {
+            self.copy_row(&code, with_currency, cx);
+        }
+    }
+
+    /// Delete on a focused row: removes it (its toast can undo that) and
+    /// moves the focus to the row that takes its place.
+    pub(super) fn remove_focused(
+        &mut self,
+        _: &RemoveRow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(ix) = self.focused_row(window) {
             let code = self.rows[ix].code.clone();
-            self.copy_row(&code, cx);
+            self.remove_currency(&code, window, cx);
+            self.focus_row(ix.min(self.rows.len() - 1), window, cx);
         }
     }
 
@@ -232,13 +270,18 @@ impl KurrencyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.page.is_some() || self.anchor_focused(window, cx) {
+        if self.anchor_focused(window, cx) {
             return;
         }
         let m = &event.keystroke.modifiers;
         let blocked = m.control || m.alt || m.platform || m.function;
         let decimal = self.fmt.style.decimal;
         match present::classify_key(event.keystroke.key_char.as_deref(), blocked, decimal) {
+            TypeAnywhere::Help => {
+                ui::shortcuts::open(window, cx);
+                cx.stop_propagation();
+            }
+            _ if self.page.is_some() => {}
             TypeAnywhere::Amount(ch) => {
                 if self.anchor().is_none() {
                     return;
@@ -277,8 +320,14 @@ impl KurrencyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.page.is_none() {
-            self.smart_paste(false, window, cx);
+        if self.page.is_none() && !self.smart_paste(false, window, cx) {
+            self.show_toast(
+                tr!("toast.nothing_to_paste"),
+                ui::toast::ToastAction::Dismiss,
+                ui::toast::SHOW_FOR,
+                cx,
+            );
+            cx.notify();
         }
     }
 }

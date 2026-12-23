@@ -27,6 +27,7 @@ use crate::rates::store::RatesStore;
 use crate::ui::anchor::tabular_numerals;
 use crate::ui::flag::mini_flag;
 use crate::ui::segmented;
+use crate::ui::shortcuts;
 use crate::ui::theme::{CHIP_TINT, SYMBOL_OPACITY, Tokens};
 
 actions!(kurrency_settings, [Back]);
@@ -309,6 +310,23 @@ impl Render for SettingsView {
             &t,
         );
 
+        let help = section(
+            tr!("settings.help"),
+            vec![row(
+                tr!("shortcuts.title"),
+                Button::new("settings-shortcuts")
+                    .debug_selector(|| "settings-shortcuts".into())
+                    .ghost()
+                    .small()
+                    .mr(px(-6.))
+                    .label(tr!("settings.show"))
+                    .on_click(|_, window, cx| shortcuts::open(window, cx))
+                    .into_any_element(),
+                &t,
+            )],
+            &t,
+        );
+
         v_flex()
             .id("settings")
             .key_context(CONTEXT)
@@ -340,6 +358,7 @@ impl Render for SettingsView {
                             .child(appearance)
                             .child(numbers)
                             .child(rates_section)
+                            .child(help)
                             .child(about(&t)),
                     ),
             )

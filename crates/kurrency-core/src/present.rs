@@ -169,6 +169,8 @@ pub enum TypeAnywhere {
     Amount(char),
     /// Open the Ctrl+K palette with this letter as the query.
     Search(char),
+    /// `?`: show the keyboard shortcuts.
+    Help,
     Ignore,
 }
 
@@ -193,6 +195,7 @@ pub fn classify_key(
     match ch {
         '0'..='9' | '.' | '(' | '-' => TypeAnywhere::Amount(ch),
         _ if ch == decimal => TypeAnywhere::Amount(ch),
+        '?' => TypeAnywhere::Help,
         _ if ch.is_alphabetic() => TypeAnywhere::Search(ch),
         _ => TypeAnywhere::Ignore,
     }
@@ -398,6 +401,8 @@ mod tests {
         assert_eq!(classify_key(Some("+"), false, '.'), Ignore);
         assert_eq!(classify_key(Some("ab"), false, '.'), Ignore);
         assert_eq!(classify_key(Some("７"), false, '.'), Amount('7'));
+        assert_eq!(classify_key(Some("?"), false, '.'), Help);
+        assert_eq!(classify_key(Some("？"), false, '.'), Help);
         assert_eq!(classify_key(None, false, '.'), Ignore);
         // A comma starts an amount only where it is the decimal separator.
         assert_eq!(classify_key(Some(","), false, '.'), Ignore);

@@ -362,10 +362,10 @@ pub fn stats(points: &[Point]) -> Option<Stats> {
         if p.rate <= low.rate {
             low = p;
         }
-        sum += p.rate;
+        sum = sum.saturating_add(p.rate);
     }
     let change = last.rate - first.rate;
-    let change_pct = (change * Decimal::ONE_HUNDRED / first.rate).round_dp(2);
+    let change_pct = percent_change(first.rate, last.rate);
     Some(Stats {
         first: first.rate,
         last: last.rate,
@@ -376,6 +376,16 @@ pub fn stats(points: &[Point]) -> Option<Stats> {
         low: low.clone(),
         average: sum / Decimal::from(points.len()),
     })
+}
+
+/// The change `from` → `to` in percent, rounded to 2 places; 0 when there is
+/// no such number.
+pub fn percent_change(from: Decimal, to: Decimal) -> Decimal {
+    to.checked_sub(from)
+        .and_then(|change| change.checked_div(from))
+        .and_then(|ratio| ratio.checked_mul(Decimal::ONE_HUNDRED))
+        .unwrap_or_default()
+        .round_dp(2)
 }
 
 /// Reduces `points` to at most `max` with largest-triangle-three-buckets,

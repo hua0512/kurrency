@@ -20,6 +20,7 @@ use gpui_kit::{
 use kurrency_core::i18n::tr;
 use kurrency_core::money;
 use kurrency_core::present::{self, Change};
+use kurrency_core::rates::history;
 use rust_decimal::Decimal;
 
 use crate::app::{KurrencyApp, OpenPicker, OpenRowDetail, ROW_CONTEXT};
@@ -413,9 +414,29 @@ fn render_row(
     let previous = rates.previous().and_then(|p| p.cross_rate(&anchor, &code));
     let has_previous = today.is_some() && previous.is_some();
     let change = Change::between(today, previous);
+    // The rate that today's is compared with, for the chip's tooltip.
+    let previous_line = rates.previous().zip(previous).and_then(|(day, rate)| {
+        let date = history::Date::parse(&day.date)?.short(false);
+        let dp = history::rate_decimals(rate);
+        Some(tr!(
+            "row.previous",
+            date = date,
+            base = anchor,
+            rate = history::format_rate_in(rate, dp, app.fmt.style.decimal),
+            quote = code
+        ))
+    });
     let inverse = table
         .convert(Decimal::ONE, &code, &anchor)
         .map(|rate| present::compact_inverse_rate_text(&anchor, rate, app.fmt.style.decimal));
+
+    let unrated = table
+        .rate(&code)
+        .is_none()
+        .then(|| match app.rates_source(cx) {
+            Some(source) => tr!("row.no_rate", source = source),
+            None => tr!("row.no_rate_yet"),
+        });
 
     let value = app.value_of(&code, cx);
     let amount = match value {
@@ -436,12 +457,11 @@ fn render_row(
     };
 
     // Permanent two-line left column: currency name at rest, inverse rate on
-    // hover — zero vertical shift when pointing at a row.
-    let subtitle = if hovered {
-        inverse.unwrap_or_else(|| money::display_name(&code))
-    } else {
-        money::display_name(&code)
-    };
+    // hover — zero vertical shift when pointing at a row. A currency the
+    // source does not have says so instead.
+    let subtitle = unrated
+        .or(inverse.filter(|_| hovered))
+        .unwrap_or_else(|| money::display_name(&code));
     let code_col = v_flex()
         .flex_1()
         .min_w(px(MIN_CODE_W))
@@ -478,7 +498,7 @@ fn render_row(
             .hover(move |s| s.bg(copy_hover).text_color(t.text))
             .tooltip(|window, cx| Tooltip::new(tr!("row.copy_value")).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.copy_row(&copy_code, cx);
+                this.copy_row(&copy_code, false, cx);
                 cx.stop_propagation();
             }))
             .child(Icon::new(IconName::Copy).size(px(13.)))
@@ -496,7 +516,22 @@ fn render_row(
         .justify_end()
         .flex_shrink_0()
         .cursor_pointer()
-        .tooltip(|window, cx| Tooltip::new(tr!("row.change_tooltip")).build(window, cx))
+        .tooltip(move |window, cx| {
+            let previous = previous_line.clone();
+            Tooltip::element(move |_, _| {
+                v_flex()
+                    .gap_0p5()
+                    .text_size(px(12.))
+                    .child(tr!("row.change_tooltip"))
+                    .children(previous.clone().map(|line| {
+                        div()
+                            .opacity(0.7)
+                            .font_features(tabular_numerals())
+                            .child(line)
+                    }))
+            })
+            .build(window, cx)
+        })
         .on_click(move |_, window, cx| {
             window.dispatch_action(
                 Box::new(OpenRowDetail {
@@ -700,7 +735,8 @@ fn render_chip(
         .child(div().text_size(px(11.)).child(figure))
 }
 
-/// Right-click menu: Copy value · Move to top · Remove (docs/DESIGN.md §1).
+/// Right-click menu: Copy value · Copy with currency · Move to top · Remove
+/// (docs/DESIGN.md §1).
 pub(crate) fn with_context_menu(
     row: Stateful<Div>,
     code: &str,
@@ -710,14 +746,20 @@ pub(crate) fn with_context_menu(
     let code = code.to_string();
     row.context_menu(move |menu, _, _| {
         let (copy_app, copy_code) = (app.clone(), code.clone());
+        let (priced_app, priced_code) = (app.clone(), code.clone());
         let (top_app, top_code) = (app.clone(), code.clone());
         let (remove_app, remove_code) = (app.clone(), code.clone());
         menu.item(
             PopupMenuItem::new(tr!("row.copy_value"))
                 .icon(IconName::Copy)
                 .on_click(move |_, _, cx| {
-                    let _ = copy_app.update(cx, |app, cx| app.copy_row(&copy_code, cx));
+                    let _ = copy_app.update(cx, |app, cx| app.copy_row(&copy_code, false, cx));
                 }),
+        )
+        .item(
+            PopupMenuItem::new(tr!("row.copy_with_currency")).on_click(move |_, _, cx| {
+                let _ = priced_app.update(cx, |app, cx| app.copy_row(&priced_code, true, cx));
+            }),
         )
         .item(
             PopupMenuItem::new(tr!("row.move_to_top")).on_click(move |_, _, cx| {

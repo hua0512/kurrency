@@ -353,9 +353,19 @@ pub(crate) fn render(
     };
 
     // While editing an expression, show the live "= 4,500" echo. Idle, show
-    // the unit rate against the first row ("1 USD = 0.8914 EUR") so the slot
-    // carries useful reference info instead of dead space.
-    let base_rate = app.rows.get(1).and_then(|first| {
+    // the unit rate against the first row with one ("1 USD = 0.8914 EUR") so
+    // the slot carries useful reference info instead of dead space, or why
+    // nothing converts.
+    let unrated = (!app.is_rated(&code, cx)).then(|| match app.rates_source(cx) {
+        Some(source) => tr!("toast.no_rate", code = code, source = source),
+        None => tr!("toast.no_rate_yet", code = code),
+    });
+    let first = app
+        .rows
+        .iter()
+        .skip(1)
+        .find(|row| app.is_rated(&row.code, cx));
+    let base_rate = first.and_then(|first| {
         let rate = app
             .rates
             .read(cx)
@@ -372,7 +382,7 @@ pub(crate) fn render(
         .echo
         .clone()
         .filter(|_| editing)
-        .or_else(|| base_rate.map(Into::into));
+        .or_else(|| unrated.or(base_rate).map(Into::into));
     let echo = div()
         .h(px(metrics::CARD_ECHO))
         .text_size(px(12.))

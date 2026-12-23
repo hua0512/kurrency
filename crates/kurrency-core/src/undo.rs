@@ -37,10 +37,15 @@ impl History {
     }
 
     /// The state to go back to from `current`, which redo can return to.
+    /// Steps that ended where they began (↑ then ↓) are passed over.
     pub fn undo(&mut self, current: Snapshot) -> Option<Snapshot> {
-        let previous = self.undo.pop_back()?;
-        self.redo.push(current);
-        Some(previous)
+        while let Some(previous) = self.undo.pop_back() {
+            if previous != current {
+                self.redo.push(current);
+                return Some(previous);
+            }
+        }
+        None
     }
 
     /// The state undone last, from `current`, which undo can return to.
@@ -89,5 +94,14 @@ mod tests {
         h.record(s(&["USD"], 1));
         assert_eq!(h.undo(s(&["USD"], 2)), Some(s(&["USD"], 1)));
         assert_eq!(h.undo(s(&["USD"], 1)), None);
+    }
+
+    #[test]
+    fn a_step_back_to_the_same_state_is_passed_over() {
+        let mut h = History::default();
+        h.record(s(&["USD"], 1));
+        h.record(s(&["USD"], 2));
+        assert_eq!(h.undo(s(&["USD"], 2)), Some(s(&["USD"], 1)));
+        assert_eq!(h.redo(s(&["USD"], 1)), Some(s(&["USD"], 2)));
     }
 }

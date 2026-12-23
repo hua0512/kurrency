@@ -180,9 +180,10 @@ fn settings_page_applies_and_saves(cx: &mut TestAppContext) {
     assert_eq!(amount(&app, cx), Some(d("1.25")));
     assert_eq!(input_text(&app, cx), "1,25");
     assert_eq!(
-        app.read_with(cx, |app, cx| app.raw_value("JPY", cx))
-            .as_deref(),
-        Some("187,5")
+        app.read_with(cx, |app, cx| app
+            .fmt
+            .raw("JPY", app.value_of("JPY", cx).unwrap())),
+        "187,5"
     );
 
     // The settings round-trip through the file.
@@ -235,4 +236,93 @@ fn the_language_applies_live(cx: &mut TestAppContext) {
     set(cx, |s| s.language = Language::English);
     set(cx, |s| s.language = Language::System);
     assert_eq!(lang(), Lang::En);
+}
+
+#[gpui_kit::test]
+fn the_history_page_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, Some(Arc::new(AtomicUsize::new(0))));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_detail("EUR", window, cx)));
+    draw(cx);
+    let view = detail(&app, cx).unwrap();
+    let state = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.scrub_state());
+    let last = view.read_with(cx, |view, _| view.chart_len()) - 1;
+    assert_eq!(state(cx), (None, None));
+
+    // ← starts at today, and stops at the first day.
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (Some(last), None));
+    cx.simulate_keystrokes("left left right right right");
+    assert_eq!(state(cx), (Some(last), None));
+    // Shift measures from there; a plain arrow goes on without.
+    cx.simulate_keystrokes("shift-left shift-left");
+    assert_eq!(state(cx), (Some(last - 2), Some((last - 2, last))));
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (Some(last - 3), None));
+
+    // 1–5 pick the range, F flips; both start over.
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    assert_eq!(state(cx), (None, None));
+    view.read_with(cx, |view, _| assert_eq!(view.range(), history::Range::D7));
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (Some(0), None));
+    cx.simulate_keystrokes("9 0 f");
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.range(), history::Range::D7);
+        assert_eq!(view.pair(), ("EUR", "USD"));
+    });
+    // The list behind did not see any of it.
+    assert_eq!(amount(&app, cx), Some(d("100")));
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_sheet_opens_anywhere(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, None);
+    let open = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.update(gpui_kit::component::WindowExt::has_active_dialog)
+    };
+    assert!(!open(cx));
+    cx.simulate_keystrokes("?");
+    assert!(open(cx));
+    assert!(cx.debug_bounds("shortcuts").is_some());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!open(cx));
+
+    // While editing too, and from the settings page.
+    click(cx, "anchor-amount");
+    cx.simulate_keystrokes("f1");
+    assert!(open(cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings_page(window, cx)));
+    settle(cx);
+    cx.simulate_keystrokes("?");
+    assert!(open(cx));
+}
+
+/// Converting an amount near the limit of the number type must not panic,
+/// which would close the app.
+#[gpui_kit::test]
+fn history_survives_a_huge_amount(cx: &mut TestAppContext) {
+    let (app, cx) = open_with(
+        cx,
+        Some(Arc::new(AtomicUsize::new(0))),
+        settings(&["USD", "EUR", "JPY"], "79228162514264337593543950335"),
+    );
+    for pair in ["usd>eur", "eur>usd", "jpy>usd", "usd>jpy"] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let command = app.palette_command(pair, cx).unwrap();
+                app.run_command(command, window, cx);
+            });
+        });
+        draw(cx);
+        cx.simulate_keystrokes("left shift-left");
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
 }

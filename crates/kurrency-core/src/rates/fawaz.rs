@@ -83,5 +83,9 @@ mod tests {
         assert!(parse(b"{}", 0).is_err());
         assert!(parse(br#"{"date":"2026-11-07"}"#, 0).is_err());
         assert!(parse(br#"[1,2]"#, 0).is_err());
+        // Nested deep enough to overflow the stack of a parser without a
+        // limit, which would abort the app.
+        let deep = format!(r#"{{"date":{}"#, "[".repeat(200_000));
+        assert!(parse(deep.as_bytes(), 0).is_err());
     }
 }

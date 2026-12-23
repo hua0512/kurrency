@@ -36,7 +36,7 @@ impl KurrencyApp {
         let listed = |code: &String| list.contains(code);
         let command = command::parse(query, &list, self.fmt.style).command?;
         let ok = match &command {
-            Command::SetAmount { code, .. } => self.known(code, cx),
+            Command::SetAmount { code, .. } => self.known(code, cx) && self.can_anchor(code, cx),
             Command::Add(code) => !listed(code) && self.known(code, cx),
             Command::Remove(code) => listed(code),
             Command::History { base, quote } => self.known(base, cx) && self.known(quote, cx),
@@ -46,18 +46,12 @@ impl KurrencyApp {
 
     /// Whether `code` can be shown: it has a rate, or is already listed.
     pub(crate) fn known(&self, code: &str, cx: &App) -> bool {
-        self.rows.iter().any(|row| row.code == code)
-            || self
-                .rates
-                .read(cx)
-                .table()
-                .codes()
-                .iter()
-                .any(|c| c == code)
+        self.rows.iter().any(|row| row.code == code) || self.is_rated(code, cx)
     }
 
     /// Makes `code` the anchor with `amount`, adding it when missing: smart
-    /// paste and the palette's "50 gbp". One undo step.
+    /// paste and the palette's "50 gbp". One undo step. Without a rate for
+    /// `code` nothing changes but a toast saying so.
     pub(crate) fn apply_price(
         &mut self,
         code: &str,
@@ -65,6 +59,10 @@ impl KurrencyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_anchor(code, cx) || !self.known(code, cx) {
+            self.toast_unrated(code, cx);
+            return;
+        }
         if self.editing.is_some() {
             self.editing = None;
             self.echo = None;
@@ -100,8 +98,8 @@ impl KurrencyApp {
     }
 
     /// Applies pasted `text` as smart paste does: a price makes its currency
-    /// the anchor, a bare number sets the amount unless `only_priced`.
-    /// Returns whether it did.
+    /// the anchor (or says that it has no rate), a bare number sets the
+    /// amount unless `only_priced`. Returns whether there was one.
     pub(super) fn paste_text(
         &mut self,
         text: &str,
@@ -114,11 +112,10 @@ impl KurrencyApp {
             return false;
         };
         match price.code {
-            Some(code) if self.known(&code, cx) => {
+            Some(code) => {
                 self.apply_price(&code, price.amount, window, cx);
                 true
             }
-            Some(_) => false,
             None if only_priced || self.anchor().is_none() => false,
             None => {
                 if self.editing.is_some() {
@@ -177,7 +174,7 @@ impl KurrencyApp {
         let Some(code) = price.code else {
             return;
         };
-        if !self.known(&code, cx) {
+        if !self.is_rated(&code, cx) {
             return;
         }
         if self.anchor() == Some(code.as_str()) && self.amount == Some(price.amount) {

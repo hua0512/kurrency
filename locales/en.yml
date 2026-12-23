@@ -7,6 +7,7 @@ header:
   click_for_details: "Click for details"
   click_to_refresh: "Click or %{shortcut} to refresh"
   update_failed: "Update failed"
+  try_again: "Try again"
 
 freshness:
   source: "%{source} · rates of %{date}"
@@ -66,7 +67,11 @@ quick:
 
 row:
   change_tooltip: "Daily change · click for history"
+  previous: "%{date}: 1 %{base} = %{rate} %{quote}"
+  no_rate: "No rate from %{source}"
+  no_rate_yet: "No rate yet"
   copy_value: "Copy value"
+  copy_with_currency: "Copy with currency"
   move_to_top: "Move to top"
   remove: "Remove"
   inverse: "1 %{code} = %{rate} %{anchor}"
@@ -96,6 +101,10 @@ toast:
   undo: "Undo"
   clipboard_convert: "Convert %{price} from clipboard?"
   apply: "Convert"
+  no_rate: "No %{code} rate from %{source}"
+  no_rate_yet: "No %{code} rate yet"
+  use_auto: "Use Auto"
+  nothing_to_paste: "No price on the clipboard"
 
 detail:
   back: "Back (Esc)"
@@ -121,6 +130,29 @@ range:
   y1: "1Y"
   y5: "5Y"
   max: "MAX"
+
+# The keyboard shortcuts sheet (`?`).
+shortcuts:
+  title: "Keyboard shortcuts"
+  amount: "Amount"
+  type_amount: "Type an amount or a sum"
+  step: "Step by 1, with Shift by 10"
+  paste: "Paste a price"
+  undo: "Undo, redo"
+  list: "Currencies"
+  search: "Find or add a currency"
+  move: "Move through the list"
+  promote: "Convert from this currency"
+  reorder: "Move up or down"
+  history: "Rate history"
+  open_history: "Open"
+  scrub: "Walk along the chart"
+  measure: "Measure between two days"
+  range: "Choose the range"
+  back: "Back"
+  app: "App"
+  refresh: "Refresh rates"
+  help: "This list"
 
 settings:
   title: "Settings"
@@ -165,6 +197,8 @@ settings:
   manually: "Manually"
   last_updated: "Last updated"
   refresh_now: "Refresh now"
+  help: "Help"
+  show: "Show"
   about_version: "Kurrency %{version} · Built with gpui-kit"
   about_rates: "Rates: Frankfurter / ECB"
   about_flags: "Flags: flag-icons (MIT)"

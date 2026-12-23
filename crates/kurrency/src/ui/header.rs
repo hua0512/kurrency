@@ -24,19 +24,13 @@ use crate::app::{HeaderPage, KurrencyApp, OpenSettings, RefreshRates};
 use crate::layout::metrics;
 use crate::ui::detail::flip_icon;
 use crate::ui::flag::flag;
+use crate::ui::shortcuts;
 use crate::ui::theme::Tokens;
 
 /// A short pulse each time an update starts (the motion rule's 250ms cap);
 /// the hollow "updating" ring stays for as long as the fetch lasts.
 const PULSE: Duration = Duration::from_millis(240);
 const DOT: f32 = 7.;
-
-/// Ctrl+R, or ⌘R on macOS.
-const REFRESH_SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⌘R"
-} else {
-    "Ctrl+R"
-};
 
 pub(crate) fn render(app: &KurrencyApp, cx: &mut Context<KurrencyApp>) -> impl IntoElement {
     let t = Tokens::get(cx);
@@ -283,15 +277,29 @@ fn render_freshness(f: Freshness, breaths: usize, t: &Tokens) -> impl IntoElemen
                     .child(div().opacity(0.7).child(if f.error.is_some() {
                         tr!("header.click_for_details")
                     } else {
-                        tr!("header.click_to_refresh", shortcut = REFRESH_SHORTCUT)
+                        let shortcut = shortcuts::chord(&[shortcuts::CMD, "R"]);
+                        tr!("header.click_to_refresh", shortcut = shortcut)
                     }))
             })
             .build(window, cx)
         })
-        // A failure shows its details; otherwise clicking refreshes.
+        // A failure shows its details and offers another try; otherwise
+        // clicking refreshes.
         .on_click(move |_, window, cx| match &error {
             Some(message) => window.push_notification(
-                Notification::warning(message.clone()).title(tr!("header.update_failed")),
+                Notification::warning(message.clone())
+                    // One at a time, however often it is clicked.
+                    .id::<RefreshRates>()
+                    .title(tr!("header.update_failed"))
+                    .action(|_, _, cx| {
+                        Button::new("try-again")
+                            .small()
+                            .label(tr!("header.try_again"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dismiss(window, cx);
+                                window.dispatch_action(Box::new(RefreshRates), cx);
+                            }))
+                    }),
                 cx,
             ),
             None if !updating => window.dispatch_action(Box::new(RefreshRates), cx),

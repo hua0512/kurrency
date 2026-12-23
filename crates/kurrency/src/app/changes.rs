@@ -6,6 +6,7 @@ use kurrency_core::settings;
 use kurrency_core::undo;
 
 use super::{KurrencyApp, Row};
+use crate::ui;
 
 impl KurrencyApp {
     pub(crate) fn undo_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -24,6 +25,27 @@ impl KurrencyApp {
         }
         if let Some(next) = self.history.redo(self.snapshot()) {
             self.restore(next, window, cx);
+        }
+    }
+
+    /// The removal toast's Undo: takes the removal back when it is still
+    /// the last change; otherwise puts the currency back into the list as it
+    /// is now, keeping what was done since.
+    pub(crate) fn undo_removal(
+        &mut self,
+        removed: &ui::toast::Removed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_some() {
+            self.commit(window, cx);
+        }
+        if self.changes == removed.change {
+            self.undo_change(window, cx);
+        } else if !self.rows.iter().any(|row| row.code == removed.code) {
+            // Never as the anchor: the amount belongs to the current one.
+            let ix = removed.ix.max(1).min(self.rows.len());
+            self.insert_row(ix, &removed.code, cx);
         }
     }
 
@@ -48,6 +70,8 @@ impl KurrencyApp {
             .collect();
         self.amount = state.amount;
         self.last_state = state;
+        self.changes += 1;
+        self.stepped = None;
         self.hovered = None;
         // A focused row that became the anchor (or went) is not on screen
         // any more; keep the window's shortcuts reachable.
@@ -82,13 +106,29 @@ impl KurrencyApp {
     /// Every committed change ends here: it becomes an undo step and is
     /// saved.
     pub(super) fn save_settings(&mut self) {
+        self.save_change(false);
+    }
+
+    /// [`Self::save_settings`] after an ↑/↓ step: steps in a row are one
+    /// undo step, so holding the key does not push everything else out.
+    pub(super) fn save_step(&mut self) {
+        let joins = self.stepped.as_ref() == Some(&self.last_state);
+        self.save_change(joins);
+        self.stepped = Some(self.last_state.clone());
+    }
+
+    /// Records the change (unless it `joins` the last undo step) and saves.
+    fn save_change(&mut self, joins: bool) {
         if self.batch > 0 {
             return;
         }
         let now = self.snapshot();
         if now != self.last_state {
             let before = std::mem::replace(&mut self.last_state, now);
-            self.history.record(before);
+            self.changes += 1;
+            if !joins {
+                self.history.record(before);
+            }
         }
         let Some(path) = &self.settings_path else {
             return;

@@ -11,8 +11,8 @@ use gpui_kit::{
 
 use super::KurrencyApp;
 use super::actions::{
-    CONTEXT, MoveRowDown, MoveRowUp, RedoChange, StepDown, StepDownTen, StepUp, StepUpTen,
-    UndoChange,
+    CONTEXT, CopyValue, CopyWithCurrency, MoveRowDown, MoveRowUp, RedoChange, ShowShortcuts,
+    StepDown, StepDownTen, StepUp, StepUpTen, UndoChange,
 };
 use crate::layout;
 use crate::ui;
@@ -80,7 +80,14 @@ impl Render for KurrencyApp {
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::promote_focused))
-            .on_action(cx.listener(Self::copy_focused))
+            .on_action(cx.listener(Self::remove_focused))
+            .on_action(cx.listener(|this, _: &CopyValue, window, cx| {
+                this.copy_current(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyWithCurrency, window, cx| {
+                this.copy_current(true, window, cx);
+            }))
+            .on_action(|_: &ShowShortcuts, window, cx| ui::shortcuts::open(window, cx))
             .on_action(cx.listener(Self::swap_anchor))
             .on_action(cx.listener(Self::on_smart_paste))
             .on_action(cx.listener(|this, _: &UndoChange, window, cx| this.undo_change(window, cx)))

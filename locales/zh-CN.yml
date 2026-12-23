@@ -8,6 +8,7 @@ header:
   click_for_details: "点击查看详情"
   click_to_refresh: "点击或按 %{shortcut} 刷新"
   update_failed: "更新失败"
+  try_again: "重试"
 
 freshness:
   source: "%{source} · %{date}汇率"
@@ -63,7 +64,11 @@ quick:
 
 row:
   change_tooltip: "日涨跌 · 点击查看走势"
+  previous: "%{date}：1 %{base} = %{rate} %{quote}"
+  no_rate: "%{source}没有该汇率"
+  no_rate_yet: "暂无汇率"
   copy_value: "复制数值"
+  copy_with_currency: "复制数值和货币"
   move_to_top: "移到顶部"
   remove: "移除"
   inverse: "1 %{code} = %{rate} %{anchor}"
@@ -93,6 +98,10 @@ toast:
   undo: "撤销"
   clipboard_convert: "转换剪贴板中的 %{price}？"
   apply: "转换"
+  no_rate: "%{source}没有 %{code} 汇率"
+  no_rate_yet: "暂无 %{code} 汇率"
+  use_auto: "使用自动"
+  nothing_to_paste: "剪贴板中没有价格"
 
 detail:
   back: "返回（Esc）"
@@ -118,6 +127,28 @@ range:
   y1: "1年"
   y5: "5年"
   max: "全部"
+
+shortcuts:
+  title: "键盘快捷键"
+  amount: "金额"
+  type_amount: "直接输入金额或算式"
+  step: "加减 1，按住 Shift 加减 10"
+  paste: "粘贴价格"
+  undo: "撤销、重做"
+  list: "货币"
+  search: "查找或添加货币"
+  move: "在列表中移动"
+  promote: "设为主货币"
+  reorder: "上移或下移"
+  history: "历史汇率"
+  open_history: "打开"
+  scrub: "沿图表移动"
+  measure: "测量两天之间的变化"
+  range: "选择时间范围"
+  back: "返回"
+  app: "应用"
+  refresh: "刷新汇率"
+  help: "显示本列表"
 
 settings:
   title: "设置"
@@ -161,6 +192,8 @@ settings:
   manually: "手动"
   last_updated: "上次更新"
   refresh_now: "立即刷新"
+  help: "帮助"
+  show: "查看"
   about_version: "Kurrency %{version} · 基于 gpui-kit 构建"
   about_rates: "汇率：Frankfurter / 欧洲央行"
   about_flags: "旗帜：flag-icons (MIT)"

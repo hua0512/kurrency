@@ -43,6 +43,7 @@ impl KurrencyApp {
         self.commit(window, cx);
         self.editing = None;
         self.echo = None;
+        self.stepped = None;
         // Keep the window-level actions (Ctrl+K, Ctrl+R) and type-anywhere
         // reachable when focus leaves for nowhere.
         let focus_handle = self.focus_handle.clone();
@@ -96,14 +97,15 @@ impl KurrencyApp {
                 amount: self.amount,
             });
         }
+        self.stepped = None;
         let text = self.anchor_input.read(cx).value();
-        let code = self.anchor().unwrap_or("USD").to_string();
         let style = self.fmt.style;
         match expr::eval_in(&text, style) {
             Ok(value) => {
                 self.amount = Some(value);
+                let code = self.anchor().unwrap_or("USD");
                 self.echo = (!expr::is_plain_in(&text, style))
-                    .then(|| present::echo_text(value, self.fmt.dp(&code), style).into());
+                    .then(|| present::echo_text(value, self.fmt.dp_of(code, value), style).into());
             }
             Err(expr::ExprError::Empty) => {
                 self.amount = None;
@@ -170,13 +172,19 @@ impl KurrencyApp {
         }
     }
 
-    /// Sets the anchor amount (quick chips, stepping).
+    /// Sets the anchor amount (quick chips, a pasted number).
     pub(crate) fn set_amount(
         &mut self,
         amount: Decimal,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_amount(amount, window, cx);
+        self.save_settings();
+    }
+
+    /// Puts `amount` on screen, in the input too while editing.
+    fn show_amount(&mut self, amount: Decimal, window: &mut Window, cx: &mut Context<Self>) {
         self.amount = Some(amount);
         self.echo = None;
         if self.editing.is_some() {
@@ -185,7 +193,6 @@ impl KurrencyApp {
                 input.set_value(raw, window, cx);
             });
         }
-        self.save_settings();
         cx.notify();
     }
 
@@ -199,7 +206,8 @@ impl KurrencyApp {
         let text = self.anchor_input.read(cx).value();
         match present::step_amount(&text, up, shift, self.fmt.style) {
             Some(next) => {
-                self.set_amount(next, window, cx);
+                self.show_amount(next, window, cx);
+                self.save_step();
                 if let Some(snapshot) = &mut self.editing {
                     snapshot.amount = self.amount;
                 }

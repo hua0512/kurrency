@@ -129,6 +129,16 @@ fn echo(app: &Entity<KurrencyApp>, cx: &mut VisualTestContext) -> Option<String>
     app.read_with(cx, |app, _| app.echo.as_ref().map(ToString::to_string))
 }
 
+fn toast(app: &Entity<KurrencyApp>, cx: &mut VisualTestContext) -> Option<String> {
+    app.read_with(cx, |app, _| {
+        app.toast.as_ref().map(|toast| toast.message.to_string())
+    })
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
 fn anchor_focused(app: &Entity<KurrencyApp>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| app.read(cx).anchor_focused(window, cx))
 }

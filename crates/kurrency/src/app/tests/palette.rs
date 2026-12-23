@@ -49,9 +49,17 @@ fn smart_paste_sets_the_currency_and_amount(cx: &mut TestAppContext) {
     assert_eq!(codes(&app, cx)[0], "JPY");
     assert_eq!(amount(&app, cx), Some(d("1234.5")));
 
-    // Currencies without a rate, and text, are ignored.
+    // Currencies without a rate, and text, change nothing but say so.
     paste(cx, "300 hkd");
+    assert_eq!(
+        toast(&app, cx).as_deref(),
+        Some("No HKD rate from Frankfurter")
+    );
     paste(cx, "hello");
+    assert_eq!(
+        toast(&app, cx).as_deref(),
+        Some("No price on the clipboard")
+    );
     assert_eq!(codes(&app, cx), ["JPY", "USD", "EUR"]);
     assert_eq!(amount(&app, cx), Some(d("1234.5")));
 
@@ -219,4 +227,83 @@ fn palette_commands(cx: &mut TestAppContext) {
     });
     let view = detail(&app, cx).expect("the history page");
     view.read_with(cx, |view, _| assert_eq!(view.pair(), ("USD", "JPY")));
+}
+
+/// The toast's Undo takes back the removal, not whatever was done since.
+#[gpui_kit::test]
+fn the_removal_toast_undoes_the_removal(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, None);
+    let remove = |code: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| app.update(cx, |app, cx| app.remove_currency(code, window, cx)));
+        draw(cx);
+    };
+
+    remove("EUR", cx);
+    click(cx, "quick-10");
+    assert_eq!(amount(&app, cx), Some(d("10")));
+    click(cx, "toast-undo");
+    assert_eq!(codes(&app, cx), ["USD", "EUR", "JPY"], "in its old place");
+    assert_eq!(amount(&app, cx), Some(d("10")), "the new amount stays");
+    // Both are undo steps of their own.
+    cx.simulate_keystrokes(&keys("ctrl-z"));
+    assert_eq!(codes(&app, cx), ["USD", "JPY"]);
+    cx.simulate_keystrokes(&keys("ctrl-z ctrl-z"));
+    assert_eq!(codes(&app, cx), ["USD", "EUR", "JPY"]);
+    assert_eq!(amount(&app, cx), Some(d("100")));
+
+    // An edit still being typed counts too.
+    remove("JPY", cx);
+    click(cx, "anchor-amount");
+    cx.simulate_input("55");
+    click(cx, "toast-undo");
+    assert_eq!(codes(&app, cx), ["USD", "EUR", "JPY"]);
+    assert_eq!(amount(&app, cx), Some(d("55")));
+
+    // A removed anchor comes back under the new one, whose amount stays.
+    remove("USD", cx);
+    assert_eq!(codes(&app, cx), ["EUR", "JPY"]);
+    click(cx, "quick-100");
+    click(cx, "toast-undo");
+    assert_eq!(codes(&app, cx), ["EUR", "USD", "JPY"]);
+    assert_eq!(amount(&app, cx), Some(d("100")));
+}
+
+/// A listed currency can be without a rate, after a change of source.
+#[gpui_kit::test]
+fn currencies_without_a_rate_keep_out_of_the_anchor(cx: &mut TestAppContext) {
+    let mut settings = settings(&["USD", "AED", "EUR", "JPY"], "100");
+    settings.rate_source = settings::RateSource::Ecb;
+    let (app, cx) = open_with(cx, None, settings);
+    let before = ["USD", "AED", "EUR", "JPY"];
+    let told = Some("No AED rate from Frankfurter");
+    assert_eq!(values(&app, cx), ["—", "90.00", "15,000"]);
+
+    // Neither a click, nor ⇅, nor a price makes it the anchor.
+    click(cx, "row-AED");
+    assert_eq!(toast(&app, cx).as_deref(), told);
+    cx.update(|_, cx| app.update(cx, KurrencyApp::dismiss_toast));
+    paste(cx, "AED 50");
+    assert_eq!(toast(&app, cx).as_deref(), told);
+    assert_eq!(codes(&app, cx), before);
+    assert_eq!(amount(&app, cx), Some(d("100")));
+    let command = app.read_with(cx, |app, cx| app.palette_command("50 aed", cx));
+    assert_eq!(command, None);
+
+    // The toast offers the source that has the most currencies.
+    click(cx, "toast-use-auto");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.prefs.rate_source, settings::RateSource::Auto);
+        assert!(app.toast.is_none());
+    });
+
+    // Removing the anchor passes over it.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.remove_currency("USD", window, cx)));
+    assert_eq!(codes(&app, cx), ["EUR", "AED", "JPY"]);
+    assert_eq!(amount(&app, cx), Some(d("90")));
+
+    // An anchor without a rate gives way, and the number stays.
+    app.update(cx, |app, _| app.rows.swap(0, 1));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.promote(1, window, cx)));
+    assert_eq!(codes(&app, cx), ["EUR", "AED", "JPY"]);
+    assert_eq!(amount(&app, cx), Some(d("90")));
 }

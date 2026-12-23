@@ -178,8 +178,9 @@ fn keyboard_moves_between_rows(cx: &mut TestAppContext) {
 
     // Ctrl+C copies the focused row's raw number.
     cx.simulate_keystrokes(&keys("ctrl-c"));
-    let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some("15000"));
+    assert_eq!(clipboard(cx).as_deref(), Some("15000"));
+    cx.simulate_keystrokes(&keys("ctrl-shift-c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("15,000 JPY"));
 
     // Enter promotes it; focus stays on the slot (now USD).
     cx.simulate_keystrokes("enter");
@@ -359,4 +360,80 @@ fn amounts_keep_their_place_when_a_roll_starts_and_ends(cx: &mut TestAppContext)
     settle(cx);
     assert_eq!(rolling(&app, cx), [false; 3]);
     assert_eq!(bounds(cx), mid_roll);
+}
+
+#[gpui_kit::test]
+fn ctrl_c_copies_without_a_focused_row(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, None);
+    // Nothing focused or pointed at: the first row.
+    cx.simulate_keystrokes(&keys("ctrl-c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("90"));
+    // The row under the mouse.
+    let row = cx.debug_bounds("row-JPY").unwrap().center();
+    cx.simulate_mouse_move(row, None, Modifiers::none());
+    cx.simulate_keystrokes(&keys("ctrl-c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("15000"));
+
+    // In the amount input, the input's own copy.
+    click(cx, "anchor-amount");
+    cx.simulate_keystrokes(&keys("ctrl-c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("100"));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+
+    // Not behind a page.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings_page(window, cx)));
+    draw(cx);
+    cx.simulate_keystrokes(&keys("ctrl-shift-c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("100"));
+}
+
+#[gpui_kit::test]
+fn delete_removes_the_focused_row(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx, None);
+    // Nothing focused: nothing to remove.
+    cx.simulate_keystrokes("delete");
+    assert_eq!(codes(&app, cx), ["USD", "EUR", "JPY"]);
+
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    cx.simulate_keystrokes("delete");
+    draw(cx);
+    assert_eq!(codes(&app, cx), ["USD", "JPY"]);
+    assert_eq!(toast(&app, cx).as_deref(), Some("EUR removed"));
+    // The focus stays in the list until it is empty.
+    assert_eq!(focused_row(&app, cx).as_deref(), Some("JPY"));
+    cx.simulate_keystrokes("backspace");
+    draw(cx);
+    assert_eq!(codes(&app, cx), ["USD"]);
+    cx.simulate_keystrokes("backspace delete");
+    assert_eq!(codes(&app, cx), ["USD"]);
+    cx.simulate_keystrokes(&keys("ctrl-z ctrl-z"));
+    assert_eq!(codes(&app, cx), ["USD", "EUR", "JPY"]);
+}
+
+/// An amount worth less than a cent of the other currency shows its first
+/// digits, and survives being made the anchor and back.
+#[gpui_kit::test]
+fn tiny_amounts_keep_their_value(cx: &mut TestAppContext) {
+    let (app, cx) = open_with(cx, None, settings(&["JPY", "USD", "EUR"], "0.5"));
+    let shown = |code: &str, cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| {
+            app.fmt.amount(code, app.value_of(code, cx).unwrap())
+        })
+    };
+    assert_eq!(shown("USD", cx), "0.0033");
+    cx.simulate_keystrokes(&keys("ctrl-c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("0.0033"));
+
+    click(cx, "row-USD");
+    assert_eq!(shown("USD", cx), "0.0033");
+    assert_eq!(shown("JPY", cx), "0.5");
+    // Editing starts from what is shown and commits it unchanged.
+    click(cx, "anchor-amount");
+    assert_eq!(input_text(&app, cx), "0.0033");
+    cx.simulate_keystrokes("enter escape");
+    draw(cx);
+    click(cx, "row-JPY");
+    assert_eq!(shown("JPY", cx), "0.5");
 }
