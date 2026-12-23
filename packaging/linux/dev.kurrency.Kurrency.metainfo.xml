@@ -63,6 +63,18 @@
     <display_length compare="ge">360</display_length>
   </requires>
   <releases>
+    <release version="0.2.0" date="2026-12-23">
+      <description>
+        <p>Everything from the keyboard, and numbers read the way you write them.</p>
+        <ul>
+          <li>Press ? to see every shortcut; the history chart works from the keyboard too</li>
+          <li>45,99 and 45.99 mean the same everywhere, whatever your number format</li>
+          <li>Copy an amount together with its currency</li>
+          <li>Very small amounts show their first digits instead of zero</li>
+          <li>Currencies without a rate say so, and failed updates recover sooner</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-04">
       <description>
         <p>Initial release of Kurrency.</p>
