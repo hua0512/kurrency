@@ -36,9 +36,11 @@ actions!(kurrency_detail, [Back]);
 
 const CONTEXT: &str = "KurrencyDetail";
 
-/// Vertical headroom passed to `AreaChart::y_padding`.
-const CHART_PAD_TOP: f32 = 10.;
-const CHART_PAD_BOTTOM: f32 = 6.;
+/// The line height of the chart's High and Low labels.
+const CHART_LABEL_H: f32 = 12.;
+/// Vertical headroom passed to `AreaChart::y_padding`: a label and a gap.
+const CHART_PAD_TOP: f32 = CHART_LABEL_H + 3.;
+const CHART_PAD_BOTTOM: f32 = CHART_LABEL_H + 3.;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -57,6 +59,14 @@ pub(crate) fn init(cx: &mut App) {
 
 // Lucide "arrow-left-right" (ISC).
 const ARROW_LEFT_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>"#;
+
+/// A formatted `amount` in `code` with its symbol (`$100`, `€89.20`).
+fn with_symbol(code: &str, amount: &str) -> String {
+    match present::display_symbol(code, assets::has_glyph) {
+        Some(symbol) => format!("{symbol}{amount}"),
+        None => amount.to_string(),
+    }
+}
 
 /// ⇄, the flip-pair icon shared with the unified header.
 pub(crate) fn flip_icon() -> Icon {
@@ -418,13 +428,9 @@ impl DetailView {
         }
     }
 
-    /// Formats `amount` in `code` with its symbol (`$100`, `€ 89.20`).
+    /// `value` in `code` as the list shows it, with its symbol.
     fn format_money(&self, code: &str, value: Decimal) -> String {
-        let parts = present::amount_parts(code, value, &self.fmt, assets::has_glyph);
-        match parts.symbol {
-            Some(sym) => format!("{sym}{}{}", parts.integer, parts.fraction),
-            None => format!("{}{}", parts.integer, parts.fraction),
-        }
+        with_symbol(code, &self.fmt.amount(code, value))
     }
 
     /// Computes "your amount" line for `rate` (`historical`: past tense with
@@ -458,25 +464,20 @@ impl DetailView {
         if !historical {
             return Some(tr!("detail.your_amount_now", from = from, to = to));
         }
-        match delta {
-            Some(diff) if self.changes_what_shows(target_code, converted, diff) => {
-                let sign = if diff.is_sign_positive() { "+" } else { "−" };
-                let delta_str = format!("{sign}{}", self.format_money(target_code, diff.abs()));
-                Some(tr!(
-                    "detail.your_amount_delta",
-                    from = from,
-                    to = to,
-                    delta = delta_str
-                ))
-            }
-            _ => Some(tr!("detail.your_amount", from = from, to = to)),
-        }
-    }
-
-    /// Whether taking `diff` away changes the amount that `value` shows as.
-    fn changes_what_shows(&self, code: &str, value: Decimal, diff: Decimal) -> bool {
-        let dp = self.fmt.dp_of(code, value);
-        !money::round_to(diff, dp).is_zero()
+        let delta = delta.and_then(|diff| {
+            let sign = if diff.is_sign_positive() { "+" } else { "−" };
+            let shown = self.fmt.change(target_code, converted, diff)?;
+            Some(format!("{sign}{}", with_symbol(target_code, &shown)))
+        });
+        Some(match delta {
+            Some(delta) => tr!(
+                "detail.your_amount_delta",
+                from = from,
+                to = to,
+                delta = delta
+            ),
+            None => tr!("detail.your_amount", from = from, to = to),
+        })
     }
 
     fn format_delta(
@@ -777,14 +778,16 @@ impl DetailView {
                     .absolute()
                     .inset_0(),
                 )
-                // Subtle muted High / Low edge markers.
+                // Subtle muted High / Low edge markers, in the paddings: above
+                // and below their lines, clear of the curve.
                 .when_some(high_label, |el, label| {
                     el.child(
                         div()
                             .absolute()
                             .right_0()
-                            .top(px(0.))
+                            .top_0()
                             .text_size(px(10.))
+                            .line_height(px(CHART_LABEL_H))
                             .text_color(t.muted.opacity(0.65))
                             .font_features(tabular_numerals())
                             .child(label),
@@ -795,8 +798,9 @@ impl DetailView {
                         div()
                             .absolute()
                             .right_0()
-                            .bottom(px(2.))
+                            .bottom_0()
                             .text_size(px(10.))
+                            .line_height(px(CHART_LABEL_H))
                             .text_color(t.muted.opacity(0.65))
                             .font_features(tabular_numerals())
                             .child(label),

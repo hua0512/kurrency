@@ -156,10 +156,12 @@ All motion is subtle, under 250 ms and interruptible:
 - **Content.**
   - The current rate, with the change over the selected range on the line above it and the user's
     current anchor amount converted underneath.
-  - A trend-coloured area chart with subtle High/Low reference lines and ranges 7D / 30D / 1Y / 5Y /
-    MAX. Scrubbing updates the top readout (including "your amount then" and difference vs today)
-    without a floating bubble obscuring the curve; dragging across two dates measures the span's
-    change. ←/→ scrub from the keyboard and Shift+←/→ measure. The chart takes the height the page has left, from 100px to 260px.
+  - A trend-coloured area chart with subtle High/Low reference lines (each labelled on its outer
+    side, clear of the curve) and ranges 7D / 30D / 1Y / 5Y / MAX. Scrubbing updates the top
+    readout (including "your amount then" and difference vs today) without a floating bubble
+    obscuring the curve; dragging across two dates measures the span's change. ←/→ scrub from the
+    keyboard and Shift+←/→ measure. The chart takes the height the page has left, from 100px to
+    260px.
   - A range position bar showing where today's rate sits between the range's Low and High, above
     High, Low (with dates) and Average side by side.
 - **Data.** History is cached per pair, and only missing days are fetched. Offline with no cache,

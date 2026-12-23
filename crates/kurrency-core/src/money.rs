@@ -330,6 +330,14 @@ impl Format {
         format_amount_in(value, self.dp_of(code, value), self.style)
     }
 
+    /// The size of `change`, by which `value` in `code` differs from another
+    /// amount, with the decimals that `value` shows; `None` when it is too
+    /// small to show there.
+    pub fn change(&self, code: &str, value: Decimal, change: Decimal) -> Option<String> {
+        let dp = self.dp_of(code, value);
+        (!round_to(change, dp).is_zero()).then(|| format_amount_in(change.abs(), dp, self.style))
+    }
+
     /// The raw number of `value` in `code`, for editing and the clipboard.
     pub fn raw(&self, code: &str, value: Decimal) -> String {
         raw_amount_in(value, self.dp_of(code, value), self.style)
@@ -482,6 +490,17 @@ mod tests {
         let extra = Format { extra_dp: 2, ..fmt };
         assert_eq!(extra.amount("USD", d("0.0126")), "0.0126");
         assert_eq!(extra.amount("USD", d("0.000126")), "0.00013");
+
+        // A small change of a usual amount keeps that amount's decimals.
+        assert_eq!(
+            fmt.change("EUR", d("89.20"), d("-0.059")).as_deref(),
+            Some("0.06")
+        );
+        assert_eq!(fmt.change("EUR", d("89.20"), d("0.004")), None);
+        assert_eq!(
+            fmt.change("EUR", d("0.0035"), d("0.0004")).as_deref(),
+            Some("0.0004")
+        );
 
         // Rounding for a new anchor keeps such a value convertible.
         assert_eq!(fmt.round("EUR", d("0.00351234567")), d("0.00351235"));
