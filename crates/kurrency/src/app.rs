@@ -189,6 +189,7 @@ impl KurrencyApp {
         this._subscriptions
             .push(cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
+                    this.rates.update(cx, RatesStore::refresh_on_return);
                     this.check_clipboard_hint(window, cx);
                 }
             }));

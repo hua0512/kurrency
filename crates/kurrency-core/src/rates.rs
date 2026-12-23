@@ -21,8 +21,40 @@ pub const REFRESH_AFTER_SECS: u64 = 6 * 3600;
 /// Rates older than this show the amber (stale) freshness dot.
 pub(crate) const STALE_AFTER_SECS: u64 = 12 * 3600;
 
-/// How long to wait before retrying after a failed refresh.
-pub const RETRY_AFTER_SECS: u64 = 15 * 60;
+/// The waits after one, two, three… failed requests in a row; the last one
+/// repeats.
+const RETRY_DELAYS_SECS: [u64; 5] = [60, 2 * 60, 4 * 60, 8 * 60, 15 * 60];
+
+/// When to try a failing request again: soon at first, so that a machine
+/// that was briefly offline recovers quickly, then every 15 minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Retry {
+    failures: usize,
+    /// The Unix time (seconds) of the next try, while failing.
+    at: Option<u64>,
+}
+
+impl Retry {
+    /// Records a request that failed at `now`.
+    pub fn failed(&mut self, now: u64) {
+        let ix = self.failures.min(RETRY_DELAYS_SECS.len() - 1);
+        self.at = Some(now.saturating_add(RETRY_DELAYS_SECS[ix]));
+        self.failures += 1;
+    }
+
+    /// Whether the next try is still to come at `now`. A time further off
+    /// than the longest delay means that the clock was set back.
+    pub fn is_waiting(&self, now: u64) -> bool {
+        let [.., longest] = RETRY_DELAYS_SECS;
+        self.at
+            .is_some_and(|at| now < at && at.saturating_sub(now) <= longest)
+    }
+
+    /// The time of the next try, while failing.
+    pub fn at(&self) -> Option<u64> {
+        self.at
+    }
+}
 
 /// The bundled snapshot (Frankfurter v2 USD rates taken at build time).
 pub(crate) const BUNDLED_SNAPSHOT: &str = include_str!("../../../assets/rates-snapshot.json");
@@ -109,14 +141,14 @@ pub(crate) fn long_date(iso: &str) -> String {
 }
 
 /// Derives the header's freshness. `as_of` is the table's date for the
-/// displayed currencies (`YYYY-MM-DD`); `last_attempt` is when the last
-/// refresh started (for the retry time after a failure); `refresh_after` is
-/// the refresh interval, `None` for manual.
+/// displayed currencies (`YYYY-MM-DD`); `retry_at` is when a failed refresh
+/// is tried again by itself, if it is; `refresh_after` is the refresh
+/// interval, `None` for manual.
 pub fn freshness(
     table: &RateTable,
     as_of: Option<&str>,
     state: &RefreshState,
-    last_attempt: u64,
+    retry_at: Option<u64>,
     refresh_after: Option<u64>,
     now: u64,
 ) -> Freshness {
@@ -140,18 +172,24 @@ pub fn freshness(
             date = date
         ),
     };
-    let next_refresh =
-        refresh_after.map(|after| relative_in((fetched_at + after).saturating_sub(now)));
-    let retry = (last_attempt + RETRY_AFTER_SECS).saturating_sub(now);
+    let next_refresh = refresh_after
+        .map(|after| relative_in(fetched_at.saturating_add(after).saturating_sub(now)));
+    let next_try = match retry_at {
+        Some(at) => tr!(
+            "freshness.next_try",
+            when = relative_in(at.saturating_sub(now))
+        ),
+        None => tr!("freshness.manual"),
+    };
     let (dot, status_line, error) = match state {
         RefreshState::Failed { offline: true, .. } => (
             Dot::Offline,
-            tr!("freshness.offline", when = relative_in(retry)),
+            tr!("freshness.offline", next = next_try),
             None,
         ),
         RefreshState::Failed { message, .. } => (
             Dot::Stale,
-            tr!("freshness.failed", when = relative_in(retry)),
+            tr!("freshness.failed", next = next_try),
             Some(message.clone()),
         ),
         _ if table.source == Source::Bundled => (Dot::Stale, tr!("freshness.not_updated"), None),
@@ -284,7 +322,7 @@ mod tests {
             &fresh,
             d,
             &RefreshState::Idle,
-            0,
+            None,
             Some(REFRESH_AFTER_SECS),
             now,
         );
@@ -293,9 +331,9 @@ mod tests {
         assert!(!f.updating);
         assert_eq!(f.source_line, "Frankfurter · rates of 6 November 2026");
         assert_eq!(f.status_line, "Updated 2h ago · next refresh in 4h");
-        let f = freshness(&fresh, d, &RefreshState::Idle, 0, Some(3600), now);
+        let f = freshness(&fresh, d, &RefreshState::Idle, None, Some(3600), now);
         assert_eq!(f.status_line, "Updated 2h ago · next refresh soon");
-        let f = freshness(&fresh, d, &RefreshState::Idle, 0, None, now);
+        let f = freshness(&fresh, d, &RefreshState::Idle, None, None, now);
         assert_eq!(f.status_line, "Updated 2h ago · refresh manually");
 
         let just = table(Source::Frankfurter, now - 10);
@@ -303,7 +341,7 @@ mod tests {
             &just,
             d,
             &RefreshState::Refreshing,
-            now,
+            None,
             Some(REFRESH_AFTER_SECS),
             now,
         );
@@ -315,7 +353,7 @@ mod tests {
             &old,
             d,
             &RefreshState::Idle,
-            0,
+            None,
             Some(REFRESH_AFTER_SECS),
             now,
         );
@@ -326,16 +364,21 @@ mod tests {
             offline: true,
             message: "dns".into(),
         };
-        let f = freshness(&fresh, d, &offline, now - 60, Some(REFRESH_AFTER_SECS), now);
+        let every = Some(REFRESH_AFTER_SECS);
+        let f = freshness(&fresh, d, &offline, Some(now + 240), every, now);
         assert_eq!(f.dot, Dot::Offline);
-        assert_eq!(f.status_line, "Offline · next try in 14m");
+        assert_eq!(f.status_line, "Offline · next try in 4m");
         assert_eq!(f.error, None);
+        // With manual refresh nothing tries again by itself.
+        let f = freshness(&fresh, d, &offline, None, None, now);
+        assert_eq!(f.status_line, "Offline · refresh manually");
 
         let failed = RefreshState::Failed {
             offline: false,
             message: "HTTP 500".into(),
         };
-        let f = freshness(&fresh, d, &failed, now, Some(REFRESH_AFTER_SECS), now);
+        let f = freshness(&fresh, d, &failed, Some(now), every, now);
+        assert_eq!(f.status_line, "Update failed · next try soon");
         assert_eq!(f.dot, Dot::Stale);
         assert_eq!(f.error.as_deref(), Some("HTTP 500"));
 
@@ -346,12 +389,29 @@ mod tests {
             &bundled,
             d,
             &RefreshState::Idle,
-            0,
+            None,
             Some(REFRESH_AFTER_SECS),
             midnight + 3 * 86_400,
         );
         assert_eq!((f.dot, f.age.as_str()), (Dot::Stale, "3d"));
         assert!(f.source_line.starts_with("Bundled snapshot"));
+    }
+
+    #[test]
+    fn retries_back_off_from_the_failure() {
+        let mut retry = Retry::default();
+        assert!(!retry.is_waiting(0));
+        let mut now = 1_000_000;
+        for minutes in [1, 2, 4, 8, 15, 15, 15] {
+            retry.failed(now);
+            assert_eq!(retry.at(), Some(now + minutes * 60));
+            assert!(retry.is_waiting(now + minutes * 60 - 1));
+            now += minutes * 60;
+            assert!(!retry.is_waiting(now));
+        }
+        // The clock was set back a day: do not wait for it to catch up.
+        retry.failed(now);
+        assert!(!retry.is_waiting(now - 86_400));
     }
 
     #[test]

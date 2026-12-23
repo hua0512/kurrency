@@ -120,9 +120,12 @@ impl RateTable {
         codes
     }
 
-    /// Whether the table is older than `max_age_secs` at `now`.
+    /// Whether the table is older than `max_age_secs` at `now`. One from the
+    /// future was fetched while the clock was wrong, so its age is unknown.
     pub fn is_older_than(&self, max_age_secs: u64, now: u64) -> bool {
+        const CLOCK_DRIFT_SECS: u64 = 3600;
         now.saturating_sub(self.fetched_at) > max_age_secs
+            || self.fetched_at > now.saturating_add(CLOCK_DRIFT_SECS)
     }
 }
 

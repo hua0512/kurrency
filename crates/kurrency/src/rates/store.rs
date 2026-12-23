@@ -9,7 +9,7 @@ use gpui_kit::http_client::HttpClient;
 use gpui_kit::{Context, Task};
 use kurrency_core::rates::previous::{self, Previous};
 use kurrency_core::rates::{
-    self, Freshness, REFRESH_AFTER_SECS, RETRY_AFTER_SECS, RateTable, RefreshState, Source, cache,
+    self, Freshness, REFRESH_AFTER_SECS, RateTable, RefreshState, Retry, Source, cache,
     frankfurter, freshness, now_secs, provider,
 };
 use kurrency_core::settings::RateSource;
@@ -21,8 +21,12 @@ pub(crate) struct RatesStore {
     /// The previous day's rates for the change chips, when known.
     previous: Option<Previous>,
     state: RefreshState,
-    /// When the last refresh started (Unix seconds), for the retry delay.
+    /// When the last refresh started (Unix seconds).
     last_attempt: u64,
+    /// When a failed refresh is tried again.
+    retry: Retry,
+    /// The same for the previous day's request.
+    retry_previous: Retry,
     /// Bumped whenever a refresh starts, so the freshness dot pulses once.
     refreshes: usize,
     /// Settings → Source.
@@ -59,6 +63,8 @@ impl RatesStore {
             previous,
             state: RefreshState::Idle,
             last_attempt: 0,
+            retry: Retry::default(),
+            retry_previous: Retry::default(),
             refreshes: 0,
             source: RateSource::default(),
             refresh_after: Some(REFRESH_AFTER_SECS),
@@ -77,6 +83,8 @@ impl RatesStore {
             previous: None,
             state: RefreshState::Idle,
             last_attempt: 0,
+            retry: Retry::default(),
+            retry_previous: Retry::default(),
             refreshes: 0,
             source: RateSource::default(),
             refresh_after: Some(REFRESH_AFTER_SECS),
@@ -104,6 +112,7 @@ impl RatesStore {
             self.source = source;
             self._refresh = None;
             self.state = RefreshState::Idle;
+            self.retry = Retry::default();
         }
         self.refresh_after = refresh_after;
         self.refresh_if_stale(cx);
@@ -125,41 +134,71 @@ impl RatesStore {
     }
 
     pub(crate) fn freshness<'a>(&self, codes: impl IntoIterator<Item = &'a str>) -> Freshness {
+        let now = now_secs();
         freshness(
             &self.table,
             self.table.as_of(codes),
             &self.state,
-            self.last_attempt,
+            self.retry.at().filter(|_| self.wants_refresh(now)),
             self.refresh_after,
-            now_secs(),
+            now,
         )
     }
 
-    /// Refreshes when the table is the bundled snapshot or older than the
-    /// refresh interval, waiting [`RETRY_AFTER_SECS`] after a failure; with
-    /// manual refresh, only when it is the bundled snapshot. A table from
-    /// another feed than Settings → Source asks for is due too. Otherwise
-    /// fetches the previous day when it is missing.
-    pub(crate) fn refresh_if_stale(&mut self, cx: &mut Context<Self>) {
-        let now = now_secs();
-        let due = self.table.source == Source::Bundled
+    /// Whether the table is due for a refresh: it is the bundled snapshot,
+    /// from another feed than Settings → Source asks for, or older than the
+    /// refresh interval (never with manual refresh).
+    fn is_due(&self, now: u64) -> bool {
+        self.table.source == Source::Bundled
             || !self.table.source.serves(self.source)
             || self
                 .refresh_after
-                .is_some_and(|after| self.table.is_older_than(after, now));
-        let waiting = matches!(self.state, RefreshState::Failed { .. })
-            && now.saturating_sub(self.last_attempt) < RETRY_AFTER_SECS;
-        if due && !waiting {
-            self.refresh(cx);
-        } else if !due {
+                .is_some_and(|after| self.table.is_older_than(after, now))
+    }
+
+    /// Whether a refresh should run by itself at `now`, or once the retry
+    /// delay is over: the table is due, or the last refresh failed. With
+    /// manual refresh a failure waits to be retried by hand.
+    fn wants_refresh(&self, now: u64) -> bool {
+        let failed = matches!(self.state, RefreshState::Failed { .. });
+        self.is_due(now) || (failed && self.refresh_after.is_some())
+    }
+
+    /// Refreshes when the table is due or the last refresh failed, waiting
+    /// longer after each failure (see [`Retry`]). Otherwise fetches the
+    /// previous day when it is missing.
+    pub(crate) fn refresh_if_stale(&mut self, cx: &mut Context<Self>) {
+        let now = now_secs();
+        if self.wants_refresh(now) {
+            if !self.retry.is_waiting(now) {
+                self.refresh(cx);
+            }
+        } else {
             self.fetch_previous_if_missing(cx);
         }
     }
 
+    /// [`Self::refresh_if_stale`] for someone coming back to the window, who
+    /// is looking at the rates now: a failed refresh does not wait out its
+    /// delay, only a minute since the last try.
+    pub(crate) fn refresh_on_return(&mut self, cx: &mut Context<Self>) {
+        const AT_MOST_EVERY_SECS: u64 = 60;
+        let now = now_secs();
+        if self.wants_refresh(now) && now.abs_diff(self.last_attempt) >= AT_MOST_EVERY_SECS {
+            self.refresh(cx);
+        } else {
+            self.refresh_if_stale(cx);
+        }
+    }
+
     /// Fetches the previous day's rates for the current table, unless they
-    /// are already here or on their way. Failures only leave the chips at "·".
-    pub(crate) fn fetch_previous_if_missing(&mut self, cx: &mut Context<Self>) {
-        if self.previous().is_some() || self._previous.is_some() {
+    /// are already here or on their way. A failure leaves the chips at "·"
+    /// until a later try.
+    fn fetch_previous_if_missing(&mut self, cx: &mut Context<Self>) {
+        if self.previous().is_some()
+            || self._previous.is_some()
+            || self.retry_previous.is_waiting(now_secs())
+        {
             return;
         }
         let Some(date) = previous::wanted_date(&self.table) else {
@@ -190,9 +229,13 @@ impl RatesStore {
                             log::warn!("could not write the previous-day cache: {err:#}");
                         }
                         this.previous = Some(previous);
+                        this.retry_previous = Retry::default();
                         cx.notify();
                     }
-                    Err(err) => log::warn!("no previous-day rates: {err:#}"),
+                    Err(err) => {
+                        log::warn!("no previous-day rates: {err:#}");
+                        this.retry_previous.failed(now_secs());
+                    }
                 }
             });
         }));
@@ -227,6 +270,8 @@ impl RatesStore {
                         }
                         this.table = table;
                         this.state = RefreshState::Idle;
+                        this.retry = Retry::default();
+                        this.retry_previous = Retry::default();
                         this.fetch_previous_if_missing(cx);
                     }
                     Err(failure) => {
@@ -235,6 +280,7 @@ impl RatesStore {
                             offline: failure.offline,
                             message: failure.message,
                         };
+                        this.retry.failed(now_secs());
                     }
                 }
                 this._refresh = None;
@@ -493,5 +539,66 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(urls.lock().unwrap().len(), 4, "a retry waits");
         }
+    }
+    /// A refresh that failed while the rates were still fresh is tried again
+    /// too, and coming back to the window does not wait for the delay.
+    #[gpui_kit::test]
+    fn a_failed_refresh_recovers(cx: &mut TestAppContext) {
+        let urls = Arc::new(Mutex::new(Vec::new()));
+        let offline = Feed {
+            urls: urls.clone(),
+            answer: |_| None,
+        };
+        cx.update(|cx| cx.set_http_client(Arc::new(offline)));
+        let fresh = RateTable {
+            source: Source::Frankfurter,
+            fetched_at: now_secs(),
+            ..rates::bundled()
+        };
+        let store = cx.new(|_| RatesStore::from_table(fresh));
+        let status = |store: &RatesStore| store.freshness(["USD"]).status_line;
+
+        store.update(cx, RatesStore::refresh);
+        cx.run_until_parked();
+        let asked = urls.lock().unwrap().len();
+        store.read_with(cx, |store, _| {
+            assert!(matches!(store.state, RefreshState::Failed { .. }));
+            assert!(!store.is_due(now_secs()));
+            let status = status(store);
+            assert!(status.starts_with("Offline · next try"), "{status}");
+        });
+        // Not at once, neither by itself nor for a returning user.
+        store.update(cx, RatesStore::refresh_if_stale);
+        store.update(cx, RatesStore::refresh_on_return);
+        cx.run_until_parked();
+        assert_eq!(urls.lock().unwrap().len(), asked);
+
+        // Manual refresh leaves the retry to the user.
+        store.update(cx, |store, cx| {
+            store.refresh_after = None;
+            store.retry = Retry::default();
+            store.refresh_if_stale(cx);
+            assert!(!store.is_refreshing());
+            assert_eq!(status(store), "Offline · refresh manually");
+            store.refresh_after = Some(3600);
+        });
+
+        // Back online, a minute later: the delay is longer by now, but
+        // coming back to the window tries at once.
+        cx.update(|cx| cx.set_http_client(Arc::new(Feed::frankfurter(urls.clone()))));
+        store.update(cx, |store, cx| {
+            store.retry.failed(now_secs());
+            store.retry.failed(now_secs());
+            store.last_attempt -= 60;
+            store.refresh_if_stale(cx);
+            assert!(!store.is_refreshing());
+            store.refresh_on_return(cx);
+            assert!(store.is_refreshing());
+        });
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert_eq!(store.state, RefreshState::Idle);
+            assert_eq!(store.retry, Retry::default());
+        });
     }
 }
