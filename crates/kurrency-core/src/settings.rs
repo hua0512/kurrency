@@ -14,10 +14,13 @@ use crate::money;
 #[serde(default)]
 pub struct Settings {
     /// The favourite currencies, in display order.
+    #[serde(deserialize_with = "lenient_currencies")]
     pub currencies: Vec<String>,
     /// The currency the amount was last entered in.
+    #[serde(deserialize_with = "lenient")]
     pub source: Option<String>,
     /// The last committed amount, as a plain decimal string.
+    #[serde(deserialize_with = "lenient_amount")]
     pub amount: Option<String>,
     /// Which colour means "up" for rate changes.
     #[serde(deserialize_with = "lenient")]
@@ -59,6 +62,38 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// The entries that are strings, or the default list when there is no list.
+/// An empty one stays empty: every currency was removed.
+fn lenient_currencies<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde_json::Value;
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Array(entries) => entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Value::String(code) => Some(code),
+                _ => None,
+            })
+            .collect(),
+        _ => Settings::default().currencies,
+    })
+}
+
+/// The amount as text, also when it was written as a number.
+fn lenient_amount<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde_json::Value;
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(amount) => Some(amount),
+        Value::Number(amount) => Some(amount.to_string()),
+        _ => None,
+    })
 }
 
 /// A light theme, or Paper.
@@ -347,13 +382,20 @@ pub fn default_path() -> Option<PathBuf> {
     crate::paths::config_dir().map(|dir| dir.join("settings.json"))
 }
 
-/// Loads settings, or the first-launch defaults when there are none.
+/// Loads settings, or the first-launch defaults when there are none. A file
+/// that is not JSON is kept as `settings.json.bak`, because the next change
+/// saves over it.
 pub fn load(path: Option<&Path>, locale: Option<&str>) -> Settings {
     let loaded = path.and_then(|p| std::fs::read(p).ok()).and_then(|bytes| {
         match serde_json::from_slice::<Settings>(&bytes) {
             Ok(settings) => Some(settings),
             Err(err) => {
                 log::warn!("ignoring unreadable settings: {err}");
+                if let Some(path) = path
+                    && let Err(err) = std::fs::copy(path, path.with_extension("json.bak"))
+                {
+                    log::warn!("could not keep them as a backup: {err}");
+                }
                 None
             }
         }
@@ -424,11 +466,41 @@ mod tests {
         assert_eq!(s.window, None);
         assert_eq!(s.up_down_colors, UpDownColors::ByLanguage);
 
+        // So do a bad list entry, a number for the amount and an unusable
+        // anchor; an empty list stays empty.
+        let odd = br#"{"currencies":["JPY",7,null,"EUR"],"source":7,"amount":12.5,
+            "theme_mode":"dark"}"#;
+        let s: Settings = serde_json::from_slice(odd).unwrap();
+        assert_eq!(s.currencies, ["JPY", "EUR"]);
+        assert_eq!((s.source, s.amount.as_deref()), (None, Some("12.5")));
+        assert_eq!(s.theme_mode, ThemeMode::Dark);
+        let s: Settings = serde_json::from_slice(br#"{"currencies":[],"amount":["1"]}"#).unwrap();
+        assert!(s.currencies.is_empty());
+        assert_eq!(s.amount, None);
+        let s: Settings = serde_json::from_slice(br#"{"currencies":"USD"}"#).unwrap();
+        assert_eq!(s.currencies, Settings::default().currencies);
+
         // The stored names.
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["refresh_interval"], "6h");
         assert_eq!(json["theme_light"], "paper");
         assert_eq!(json["number_format"], "system");
         assert_eq!(json["decimal_places"], "currency_default");
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_as_a_backup() {
+        let dir = std::env::temp_dir().join(format!("kurrency-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let broken = r#"{"currencies":["JPY","#;
+        std::fs::write(&path, broken).unwrap();
+        let loaded = load(Some(&path), Some("de-DE"));
+        assert_eq!(loaded, Settings::first_launch(Some("de-DE")));
+        save(&path, &loaded).unwrap();
+        let backup = std::fs::read_to_string(dir.join("settings.json.bak")).unwrap();
+        assert_eq!(backup, broken);
+        assert_eq!(load(Some(&path), None), loaded);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
