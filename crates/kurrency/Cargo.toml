@@ -45,7 +45,7 @@ serde_json.workspace = true
 # Gzips the flags and deflates the fonts (build.rs).
 flate2.workspace = true
 
-# The icon and version information of kurrency.exe (build.rs). gpui-pre already
+# The icon and version information of kurrency.exe (build.rs). GPUI already
 # builds the same crate for its manifest, so this adds nothing to the build.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource.workspace = true

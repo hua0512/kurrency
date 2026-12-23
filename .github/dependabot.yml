@@ -13,12 +13,12 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
     ignore:
-      # gpui-kit and the gpui-pre snapshot crates are pinned with `=`: a
-      # snapshot may change GPUI's API, so they are bumped together by hand,
-      # with Cargo.lock, when gpui-kit releases.
-      - dependency-name: gpui-kit
-      - dependency-name: "gpui-pre*"
+      # gpui-kit is pinned with `=`: a minor release may move to a GPUI with a
+      # changed API, and vendor/ holds a patched crate of the GPUI it uses, so
+      # they are bumped together by hand when gpui-kit releases.
+      - dependency-name: "gpui"
       - dependency-name: "gpui-*"
+      - dependency-name: "gpui_*"
     commit-message:
       prefix: "deps"
 

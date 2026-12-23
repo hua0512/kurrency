@@ -22,7 +22,7 @@ const CSD_BORDER: Pixels = px(1.);
 /// untiled visible frame edge.
 const CSD_RESIZE_HIT: Pixels = px(4.);
 
-/// `Platform::compositor_name()` when `gpui-pre-linux` runs on Wayland.
+/// `Platform::compositor_name()` when `gpui_platform_linux` runs on Wayland.
 const WAYLAND_COMPOSITOR: &str = "Wayland";
 
 /// Whether GPUI is currently connected to a Wayland compositor.
@@ -84,7 +84,7 @@ pub(crate) fn content_size(window: &Window) -> Size<Pixels> {
 /// and Windows only. On Wayland, request client-side decorations so KDE/KWin
 /// does not stack a native title bar above Kurrency's unified header while
 /// SSD-enforcing compositors (niri with `prefer-no-csd`, Hyprland, Sway) still
-/// negotiate `Decorations::Server`. On X11, `gpui-pre-linux` does not clip
+/// negotiate `Decorations::Server`. On X11, `gpui_platform_linux` does not clip
 /// pointer input to the visible frame (`set_input_region` is a no-op there),
 /// so keep server-side decorations rather than letting transparent drop
 /// shadows intercept clicks underneath.

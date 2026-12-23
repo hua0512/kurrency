@@ -96,7 +96,7 @@ pub(crate) fn restore_frame(
     ))
 }
 
-/// Undoes a display-size bug: on Wayland, gpui-pre 0.3.15 divides the
+/// Undoes a display-size bug: on Wayland, GPUI 0.3.0 divides the
 /// output's device height by the integer `wl_output` scale, which rounds a
 /// fractional scale up (1.25 → 2), so a 1080px screen reads as 540 logical
 /// px instead of 864. Given the reported height and the window's actual

@@ -1,5 +1,5 @@
 //! The app's HTTP client: GPUI's [`HttpClient`] over [ureq], a small
-//! blocking client, in place of gpui-pre's reqwest client (which brings
+//! blocking client, in place of GPUI's reqwest client (which brings
 //! tokio, hyper and HTTP/2 for a handful of GETs a day).
 //!
 //! Each request runs on a thread of its own, so the UI never waits on the
@@ -22,6 +22,7 @@ use gpui_kit::http_client::http::{HeaderValue, header};
 use gpui_kit::http_client::{
     self, AsyncBody, HttpClient, RedirectPolicy, Request, RequestTimeout, Response, Url,
 };
+use rustls::crypto::CryptoProvider;
 use ureq::tls::{RootCerts, TlsConfig};
 
 /// The `User-Agent` of every request.
@@ -103,13 +104,19 @@ impl HttpClient for UreqClient {
 /// An agent with the timeouts, the User-Agent, gzip and the environment's
 /// proxy (ureq's default), which returns error statuses as responses.
 fn new_agent() -> ureq::Agent {
+    let provider = crypto_provider();
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(TOTAL_TIMEOUT))
         .user_agent(USER_AGENT)
         .http_status_as_error(false)
         .max_redirects(DEFAULT_REDIRECTS)
-        .tls_config(TlsConfig::builder().root_certs(root_certs()).build())
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(root_certs(provider.clone()))
+                .unversioned_rustls_crypto_provider(provider)
+                .build(),
+        )
         .build();
     if let Some(proxy) = config.proxy() {
         // The host only: the URL may hold credentials.
@@ -118,11 +125,21 @@ fn new_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+/// The cryptography TLS uses: ring.
+///
+/// rustls deprecates it because it has no post-quantum key exchange, which
+/// protects recorded traffic from being decrypted in the future. Kurrency
+/// only downloads public exchange rates, so there is nothing to protect that
+/// way, and aws-lc-rs, which has it, needs CMake and makes the binary larger.
+#[expect(deprecated, reason = "public data needs no post-quantum key exchange")]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// The platform's verifier (the system's certificates, or the OS's own
 /// verification on macOS and Windows), or the bundled webpki roots when it
 /// cannot start: a Linux system with no CA certificates installed.
-fn root_certs() -> RootCerts {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+fn root_certs(provider: Arc<CryptoProvider>) -> RootCerts {
     match rustls_platform_verifier::Verifier::new(provider) {
         Ok(_) => RootCerts::PlatformVerifier,
         Err(err) => {

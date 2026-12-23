@@ -37,10 +37,17 @@ fn main() {
             ui::theme::init(cx);
 
             let options = app::window_options(cx);
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| KurrencyApp::new(window, cx))
+            });
+            cx.spawn(async move |_| {
+                if let Err(err) = opening.await {
+                    // Without its one window there is nothing to run.
+                    log::error!("could not open the Kurrency window: {err:#}");
+                    std::process::exit(1);
+                }
             })
-            .expect("failed to open the Kurrency window");
+            .detach();
 
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

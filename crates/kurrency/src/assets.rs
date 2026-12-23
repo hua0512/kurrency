@@ -82,10 +82,10 @@ pub(crate) const CJK_FONT_FAMILY: &str = "Kurrency Sans SC";
 /// Inter's fallbacks for the characters it lacks, in order: the bundled
 /// [`CJK_FONT_FAMILY`], then the CJK fonts systems install for their locale.
 ///
-/// On Windows gpui-pre cannot fall back to a font added with `add_fonts`: it
+/// On Windows GPUI cannot fall back to a font added with `add_fonts`: it
 /// builds the fallback map from the *system* collection and then resolves a
 /// shaped fallback face back to a font by family name, custom fonts first
-/// (gpui-pre-windows `direct_write.rs`). So there the bundled family is
+/// (gpui_platform_windows `direct_write.rs`). So there the bundled family is
 /// skipped and the first system family in the list draws CJK. (The names must
 /// not collide with a bundled family: DirectWrite would shape with the system
 /// face and draw its glyph ids from the bundled one, which is blank.) Linux

@@ -3,7 +3,7 @@
 ## Build and run
 
 Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the toolchain
-(Rust 1.99.1, with rustfmt and clippy), and rustup installs it on the first
+(Rust 1.100.1, with rustfmt and clippy), and rustup installs it on the first
 build.
 
 On Linux, also install the fontconfig and xkbcommon development files:
@@ -38,11 +38,11 @@ its own. In debug builds, `KURRENCY_CONFIG_DIR` and `KURRENCY_CACHE_DIR` point
 the settings and rate cache at throwaway directories.
 
 HTTP goes through `crates/kurrency/src/net.rs`, GPUI's `HttpClient` over
-[ureq](https://github.com/algesten/ureq) with rustls: each request on a thread
+[ureq](https://github.com/algesten/ureq) with rustls and its ring provider: each request on a thread
 of its own, 10 s to connect and 30 s in all, gzip, redirects, the system's
 certificates (the bundled webpki roots when there are none), and proxies from
 `HTTPS_PROXY`, `ALL_PROXY` or `HTTP_PROXY`, minus `NO_PROXY`. It replaced
-gpui-pre's reqwest client, which brought tokio, hyper and HTTP/2 along
+GPUI's reqwest client, which brought tokio, hyper and HTTP/2 along
 (0.9 MB of the release binary).
 
 ## Layout
@@ -141,10 +141,11 @@ would fetch about 570 objects one by one from the cache service and still
 relink.
 
 Third-party actions are pinned to commit SHAs, and Dependabot proposes updates
-for them and for crates weekly. gpui-kit and the `gpui-pre` crates are pinned
-exactly (`=`), so Dependabot leaves them alone: bump them together by hand
-when gpui-kit releases, and drop or re-vendor the patched gpui-pre-windows in
-`vendor/` at the same time (see [vendor/README.md](../vendor/README.md)).
+for them and for crates weekly. gpui-kit is pinned exactly (`=`), because its
+minor releases may move to a newer GPUI, so Dependabot leaves it alone: bump it
+by hand, read the "GPUI upgrade" part of its release notes, and drop or
+re-vendor the patched gpui_platform_windows in `vendor/` at the same time (see
+[vendor/README.md](../vendor/README.md)).
 
 ## Packaging and releases
 
