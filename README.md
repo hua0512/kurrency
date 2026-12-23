@@ -29,7 +29,7 @@
   fresh they are.
 - **English and 简体中文**, with currency names in both.
 - **Light and dark themes**, four of them, following your system by default.
-- **Keyboard-friendly.** You never need the mouse.
+- **Keyboard-friendly.** You never need the mouse. Press `?` to see every shortcut.
 - **No accounts, no API keys, no tracking.**
 
 ## A closer look
@@ -115,12 +115,14 @@ On macOS, use <kbd>Cmd</kbd> where this says <kbd>Ctrl</kbd>.
 | <kbd>Enter</kbd> | Make the selected currency the one you type in |
 | <kbd>Ctrl</kbd> <kbd>K</kbd> | Add a currency |
 | <kbd>Ctrl</kbd> <kbd>V</kbd> | Paste a price |
-| <kbd>Ctrl</kbd> <kbd>C</kbd> | Copy the selected amount |
+| <kbd>Ctrl</kbd> <kbd>C</kbd> | Copy the selected amount (add <kbd>Shift</kbd> to include the currency) |
+| <kbd>Delete</kbd> | Remove the selected currency |
 | <kbd>Ctrl</kbd> <kbd>→</kbd> | Show the selected currency's history |
 | <kbd>Alt</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Reorder currencies |
 | <kbd>Ctrl</kbd> <kbd>Z</kbd> | Undo |
 | <kbd>Ctrl</kbd> <kbd>R</kbd> | Refresh the rates |
 | <kbd>Ctrl</kbd> <kbd>,</kbd> | Settings |
+| <kbd>?</kbd> or <kbd>F1</kbd> | Show every shortcut, including those for the history chart |
 | <kbd>Esc</kbd> | Go back |
 
 ## Where do the rates come from?

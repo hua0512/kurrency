@@ -8,7 +8,8 @@ them to a **draft** GitHub Release, which you check and publish by hand.
 
 1. Update `version` under `[workspace.package]` in the root `Cargo.toml` (both
    crates inherit it), run `cargo check` so `Cargo.lock` follows,
-   and add a `<release>` entry to `packaging/linux/dev.kurrency.Kurrency.metainfo.xml`.
+   and add a `<release>` entry, first in the list, to
+   `packaging/linux/dev.kurrency.Kurrency.metainfo.xml`.
 2. Commit, and wait for CI on `main` to pass.
 3. Tag and push:
 
@@ -119,11 +120,11 @@ six weeks; CI's non-blocking **Clippy (latest stable)** job shows a warning on
 
 1. Set `channel` in `rust-toolchain.toml` to the new version (e.g. `"1.100.0"`)
    and `rust-version` in the root `Cargo.toml` to its minor (`"1.100"`).
-2. Run `cargo update`, then `cargo fmt --check`,
+2. Run `cargo fmt --check`,
    `cargo clippy --workspace --all-targets -- -D warnings` and
    `cargo nextest run --workspace`, and fix
    any new lints.
-3. Commit the three files together. The first CI run after the bump is a cold
+3. Commit the two files together. The first CI run after the bump is a cold
    build, since every cache key includes the compiler version.
 
 ## Build profiles

@@ -31,8 +31,8 @@ at the screen, with a minimum of 320×440.
 - **Anchor card.** It holds the source currency: clickable flag, code and name (opening the palette
   in source-currency mode), a ⇅ swap with the first row, and the only amount input. While editing,
   the muted currency symbol stays pinned beside the input. Below the amount sits the unit rate
-  against the first row when idle (`1 USD = 0.8914 EUR`), morphing into the expression echo
-  (`= 4,500`) while editing.
+  against the first row that has one when idle (`1 USD = 0.8914 EUR`), morphing into the
+  expression echo (`= 4,500`) while editing.
 - **Quick amounts.** A subtle segmented strip under the anchor card, scaled automatically to the
   anchor currency's magnitude (`10 / 100 / 1k / 10k` for USD/EUR, `1k / 10k / 100k / 1M` for
   JPY/KRW, `10k / 100k / 1M / 10M` for VND/IDR).
@@ -41,10 +41,19 @@ at the screen, with a minimum of 320×440.
   subtitle to the inverse rate (`= 1.1219 USD`) and reveals a one-click copy icon beside the
   amount. Clicking a row promotes it into the anchor, keeping the same value rounded to that
   currency's minor units. Clicking its change chip opens history (§6).
+- **Small amounts.** An amount that its currency's decimals would show with one digit or none
+  shows two significant digits instead: 100 dong is `€0.0035`, one won is `¥0.11`. Promoting such
+  a row keeps the amount's value, so promoting back gives the same number.
+- **Currencies without a rate.** After a change of source, a listed currency may have no rate. Its
+  row says so ("No rate from ECB") and shows a dash. It can't become the anchor, because every
+  other row would turn into a dash; trying shows a toast that offers the Auto source.
 - **Reorder.** Rows reorder by dragging their ⋮⋮ grip (the row lifts and the others spring apart),
-  or with Alt+↑/↓. Removing a row is in the context menu (Copy, Move to top, Remove).
-- **Bottom toast.** Replaces the "+ Add" row for undo ("JPY removed · Undo") and clipboard price
-  suggestions ("Convert ¥1,200 from clipboard? · Convert").
+  or with Alt+↑/↓. Delete removes the focused row, as does the context menu (Copy value, Copy
+  with currency, Move to top, Remove).
+- **Bottom toast.** Replaces the "+ Add" row for:
+  - undo ("JPY removed · Undo"), which takes back that removal even after other changes;
+  - clipboard price suggestions ("Convert ¥1,200 from clipboard? · Convert");
+  - why something did not happen ("No AED rate from ECB · Use Auto", "No price on the clipboard").
 - **Empty state.** It shows "Add a currency to start".
 
 ## 2. Input
@@ -52,7 +61,17 @@ at the screen, with a minimum of 320×440.
 - **Expressions.** The anchor accepts `+ − × ÷`, percentages (`100+8.5%`, `200-15%`, `50%`),
   parentheses and `k`/`m` suffixes (`1.5k*3`). Enter commits the expression (or shakes the card
   and reverts when invalid); Esc reverts it, and a second Esc leaves the input. ↑/↓ step a plain
-  number (Shift multiplies the step by 10). In comma-decimal formats, `,` is the decimal mark.
+  number (Shift multiplies the step by 10). Full-width digits and operators from a Chinese
+  keyboard work too.
+- **Separators.** Typing, smart paste and the palette read numbers with the same rules
+  (`kurrency-core`'s `number.rs`), whatever the number format:
+  - with both `.` and `,`, the last one is the decimal mark (`1.234,56`, `1,234.56`);
+  - one kind, used once, is the decimal mark too (`45,99`), unless exactly three digits follow it;
+  - `1,234` and `1.234` could be either, so they follow the number format. In a pasted price they
+    are thousands, unless the currency has three decimals (`KWD`).
+
+  A number written another way than the format shows how it was read in the echo
+  (`45,99` → `= 45.99`).
 - **Type anywhere.** With nothing focused, typing a digit, `.`, `,`, `(` or `-` starts editing the
   anchor. Typing a letter opens the palette with that letter already filled in.
 - **Smart paste & clipboard hint.** Pasting `€45.99`, `¥1,200`, `1.234,56 €`, `HK$300` or
@@ -68,7 +87,8 @@ at the screen, with a minimum of 320×440.
 
   A command shows only when it can run.
 - **Undo.** Ctrl+Z and Ctrl+Shift+Z cover amounts, anchor changes, adds, removes and reorders,
-  50 steps deep.
+  50 steps deep. Stepping with ↑/↓ several times in a row is one undo step.
+- **Shortcuts sheet.** `?`, F1 or Settings → Help lists every shortcut, over any page.
 
 ## 3. Trust and freshness
 
@@ -78,13 +98,18 @@ at the screen, with a minimum of 320×440.
   - hollow ring: offline or updating.
 
   Next to it is the relative age ("2h"). Its tooltip shows the source, the date, the next refresh
-  or the error.
+  or the error. After a failed refresh, clicking it shows the error with a "Try again" button.
+- **Failed refreshes.** Kurrency tries again after 1, 2, 4 and 8 minutes, then every 15, and at
+  once when you come back to the window. The status names the next try. With manual refresh there
+  is none, and it says so.
 - **Daily change.** Each row's chip compares today's rate with the previous trading day's (stepping
   back across weekends so Friday's move stays visible until Monday's rates), rounded to two decimals
   and showing a muted `0.00%` pill when unchanged or `·` when the previous day is unknown, with hover
-  feedback.
+  feedback. Its tooltip gives the previous rate and its date.
 - **Copy.** Copying a row (hover copy button, context menu, or Ctrl+C) puts the raw number on the
-  clipboard, and a ✓ flashes in place of the row's chip.
+  clipboard (`1089.56`), and a ✓ flashes in place of the row's chip. Ctrl+Shift+C and the context
+  menu also copy it as shown, with its currency (`1,089.56 EUR`). The keys copy the focused row,
+  else the one under the pointer, else the first.
 
 ## 4. Motion
 
@@ -134,7 +159,7 @@ All motion is subtle, under 250 ms and interruptible:
   - A trend-coloured area chart with subtle High/Low reference lines and ranges 7D / 30D / 1Y / 5Y /
     MAX. Scrubbing updates the top readout (including "your amount then" and difference vs today)
     without a floating bubble obscuring the curve; dragging across two dates measures the span's
-    change. The chart takes the height the page has left, from 100px to 260px.
+    change. ←/→ scrub from the keyboard and Shift+←/→ measure. The chart takes the height the page has left, from 100px to 260px.
   - A range position bar showing where today's rate sits between the range's Low and High, above
     High, Low (with dates) and Average side by side.
 - **Data.** History is cached per pair, and only missing days are fetched. Offline with no cache,
@@ -142,7 +167,7 @@ All motion is subtle, under 250 ms and interruptible:
 
 ## 7. Settings
 
-The settings page slides in from the gear or from Ctrl+, and has three sections:
+The settings page slides in from the gear or from Ctrl+, and has four sections:
 - **Appearance:**
   - the theme gallery, and System / Light / Dark;
   - up/down colours;
@@ -155,8 +180,12 @@ The settings page slides in from the gear or from Ctrl+, and has three sections:
   - source: Auto, ECB official or Frankfurter blended;
   - refresh every 1h / 6h / 12h, or manually;
   - last updated, with a refresh button.
+- **Help:**
+  - the keyboard shortcuts (§9).
 
-An About footer gives the version and credits. Settings apply live. The window size is remembered;
+An About footer gives the version and credits. Settings apply live. A value in the settings file
+that can't be read falls back to its default without touching the others, and a file that can't be
+read at all is kept as `settings.json.bak`. The window size is remembered;
 so is its position, except on Wayland, which can't report it.
 
 ## 8. Data
@@ -171,7 +200,7 @@ so is its position, except on Wayland, which can't report it.
 - **Caching.**
   - The cache loads straight away at startup, and a background refresh runs according to the
     refresh interval.
-  - A failed refresh keeps the old table.
+  - A failed refresh keeps the old table and is tried again (§3).
   - The first run offline uses a rates snapshot bundled at build time.
 - **Self-contained.** Fonts, flags and icons are embedded in the binary. Users never need to
   install anything. (GPUI on Windows can only fall back to installed fonts, so the Chinese UI
@@ -187,12 +216,24 @@ so is its position, except on Wayland, which can't report it.
 | Enter | Commit the expression · promote the focused row |
 | Esc | Revert the edit · close a page or the palette |
 | Ctrl+K | Palette |
+| Ctrl+V | Paste a price |
 | Ctrl+Enter, Ctrl+→ | Open the focused row's history |
 | Alt+↑ / Alt+↓ | Move the focused row |
-| Ctrl+C | Copy the focused row's value |
+| Delete, Backspace | Remove the focused row |
+| Ctrl+C / Ctrl+Shift+C | Copy the row's value / with its currency |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+R | Refresh rates |
 | Ctrl+, | Settings |
+| ? / F1 | Shortcuts sheet |
+
+On the history page:
+
+| Key | Action |
+|---|---|
+| ← → | Walk along the chart |
+| Shift+← / Shift+→ | Measure from where the walk stands |
+| 1–5 | Range, 7D to MAX |
+| F | Flip the pair |
 
 On macOS, Cmd replaces Ctrl.
 

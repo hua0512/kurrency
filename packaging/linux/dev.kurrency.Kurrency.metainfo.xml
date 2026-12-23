@@ -11,12 +11,14 @@
   </developer>
   <description>
     <p>
-      Kurrency is a small desktop currency converter. Type an amount in any row and
-      every other currency converts as you type.
+      Kurrency is a small desktop currency converter. Type an amount once and
+      see it in all your currencies as you type.
     </p>
     <ul>
-      <li>Math in any row: 120*3+15, 1.5k, (80+40)/3</li>
+      <li>Math as you type: 120*3+15, 1.5k, (80+40)/3</li>
+      <li>Paste a price such as €45.99 and it picks out the amount and the currency</li>
       <li>Amounts use each currency's minor units</li>
+      <li>Everything works from the keyboard</li>
       <li>Historical charts for any pair, from 7 days to the full ECB history</li>
       <li>Works offline from cached rates, and always shows how fresh they are</li>
       <li>No accounts, API keys or telemetry</li>

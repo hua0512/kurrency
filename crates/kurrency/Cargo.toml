@@ -67,8 +67,8 @@ homepage = "https://github.com/hua0512/kurrency"
 category = "Utility"
 long-description = """
 Kurrency converts between currencies as you type: one amount, every row \
-converting live, with arithmetic in any row. It works offline from cached \
-rates and shows how fresh they are. Rates come from Frankfurter, the European \
+converting live, with arithmetic and pasted prices. It works offline from \
+cached rates and shows how fresh they are. Rates come from Frankfurter, the European \
 Central Bank and fawazahmed0's exchange API; no accounts, keys or telemetry."""
 icons = [
   "../../packaging/icons/hicolor/*/apps/kurrency.png",

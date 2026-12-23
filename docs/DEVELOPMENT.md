@@ -123,6 +123,11 @@ by the slowest job:
 3. **Clippy (latest stable)**: non-blocking. It shows new lints early, and warns
    when `rust-toolchain.toml` is behind the newest stable.
 
+`.github/workflows/audit.yml` checks `Cargo.lock` against the
+[RustSec](https://rustsec.org) advisories whenever it changes and once a week
+(`cargo audit` does the same locally). A known vulnerability fails it;
+unmaintained crates are only listed.
+
 Toolchain setup and caching live in `.github/actions/setup-rust`. Pinned jobs
 use an isolated `RUSTUP_HOME` (so runner-image updates to the pre-installed
 `stable` toolchain never invalidate caches) and install only the components
