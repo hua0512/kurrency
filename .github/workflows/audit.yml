@@ -1,0 +1,41 @@
+name: Audit
+
+# Checks Cargo.lock against the RustSec advisory database, when it changes and
+# once a week, since most advisories come out without a change here. A known
+# vulnerability fails the run; an unmaintained crate is only listed.
+on:
+  push:
+    branches: [main]
+    paths: &lockfile
+      - Cargo.lock
+      - .github/workflows/audit.yml
+  pull_request:
+    paths: *lockfile
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Nothing is compiled; the runner's own cargo saves installing the pinned
+  # toolchain.
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+      - run: cargo audit
